@@ -17,6 +17,8 @@ import { ChartContainer, type ChartConfig } from "../../../components/ui/chart";
 import { api } from "~/utils/api";
 import type { ItemWithValue } from "~/server/api/routers/items";
 
+import { useState } from "~/hooks/useState";
+import { getPartColor, getPartHref, REMAINDER } from "~/lib/budget_parts";
 import CurrencyUtils from "~/lib/currency_utils";
 
 export const description = "A pie chart with a label list";
@@ -27,9 +29,6 @@ const SPECIAL_FUNDS_ITEM_ID = 1;
 
 /** Smallest share whose percentage still fits into its pie slice. */
 const MIN_LABELED_SHARE = 0.05;
-
-/** Color of the amount that is booked directly on the parent item. */
-const REMAINDER_COLOR = "#94a3b8";
 
 type BudgetEntry = {
   key: string;
@@ -51,25 +50,6 @@ type BudgetGroup = {
 const EMPTY_ITEM_VALUES: ItemWithValue[] = [];
 
 const CHART_CONFIG = {} satisfies ChartConfig;
-
-const pieColors = [
-  "#ef4444",
-  "#f97316",
-  "#f59e0b",
-  "#84cc16",
-  "#22c55e",
-  "#14b8a6",
-  "#06b6d4",
-  "#3b82f6",
-  "#6366f1",
-  "#8b5cf6",
-  "#d946ef",
-  "#ec4899",
-  "#f43f5e",
-  "#a3e635",
-  "#2dd4bf",
-  "#38bdf8",
-];
 
 type PieSliceProps = PieSectorShapeProps & {
   highlightedKey: string | null;
@@ -122,7 +102,7 @@ function buildEntries(
       path: entry.path,
       label: entry.label.trim(),
       value: entry.value,
-      fill: pieColors[(firstColor + index) % pieColors.length]!,
+      fill: getPartColor(firstColor + index),
     }));
 
   if (children.length === 0 || total === undefined) {
@@ -139,21 +119,22 @@ function buildEntries(
     : [
         ...children,
         {
-          key: `remainder-${itemId}`,
-          label: "Nicht weiter aufgeschlüsselt",
+          key: REMAINDER.getKey(itemId),
+          label: REMAINDER.label,
           value: remainder,
-          fill: REMAINDER_COLOR,
+          fill: REMAINDER.color,
         },
       ];
 }
 
-export function BudgetPieChart({ itemId }: { itemId: number }) {
-  const router = useRouter();
-  const { rootId } = router.query;
-
-  const parsedRootId =
-    typeof rootId === "string" ? parseInt(rootId, 10) : itemId;
-  const rootItemId = !isNaN(parsedRootId) ? parsedRootId : itemId;
+export function BudgetPieChart({
+  itemId,
+  rootItemId = itemId,
+}: {
+  itemId: number;
+  /** The item whose share is shown. */
+  rootItemId?: number;
+}) {
   const hasRoot = rootItemId !== itemId;
 
   const itemQuery = api.items.byId.useQuery({ id: itemId });
@@ -223,8 +204,6 @@ export function BudgetPieChart({ itemId }: { itemId: number }) {
       </div>
       {groups.length > 0 && (!showsFunds || funds.total !== undefined) ? (
         <BudgetGroups
-          // Forget the highlighted entry when the item changes.
-          key={itemId}
           groups={groups}
           caption={caption}
           rootItemId={hasRoot ? rootItemId : undefined}
@@ -250,14 +229,13 @@ function BudgetGroups({
   rootItemId?: number;
 }) {
   const router = useRouter();
-  const [highlightedKey, setHighlightedKey] = React.useState<string | null>(
-    null,
-  );
+  const highlightedKey = useState((state) => state.highlightedPart);
+  const setHighlightedKey = useState((state) => state.setHighlightedPart);
   const hasSeveral = groups.length > 1;
   const largestTotal = Math.max(...groups.map((group) => group.total));
 
   const getHref = (group: BudgetGroup, path: string) =>
-    `/item/${path}?rootId=${rootItemId ?? group.itemId}`;
+    getPartHref(path, rootItemId ?? group.itemId);
 
   return (
     <div

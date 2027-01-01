@@ -38,6 +38,73 @@ export async function getSpendingByYear(
   }));
 }
 
+export type PartSpending = {
+  /** Path and label are null for spending booked directly on the item. */
+  path: string | null;
+  label: string | null;
+  spending: YearValue[];
+};
+
+/**
+ * Yearly spending of an item split into its direct children, each including
+ * everything below it. Together they add up to `getSpendingByYear`.
+ *
+ * Ordered by the spending in the item's newest year, largest first.
+ */
+export async function getSpendingByPart(
+  db: PrismaClient,
+  itemId: number,
+): Promise<PartSpending[]> {
+  const rows = await db.$queryRaw<
+    {
+      part: number | null;
+      path: string | null;
+      label: string | null;
+      date: Date;
+      value: unknown;
+    }[]
+  >(Prisma.sql`
+    WITH RECURSIVE tree AS (
+      SELECT i.id, NULL::int AS part FROM items i WHERE i.id = ${itemId}
+      UNION ALL
+      SELECT c.id, COALESCE(t.part, c.id)
+      FROM items c JOIN tree t ON c.parent = t.id
+    )
+    SELECT t.part, p.path, p.label, v.date, COALESCE(SUM(v.should), 0) AS value
+    FROM tree t
+    LEFT JOIN items p ON p.id = t.part
+    JOIN titles ti ON ti.item = t.id
+    JOIN "values" v ON v.title = ti.id
+    WHERE ${isSpending}
+    GROUP BY t.part, p.path, p.label, v.date
+    ORDER BY t.part, v.date;`);
+
+  const parts = new Map<number | null, PartSpending>();
+  for (const row of rows) {
+    let part = parts.get(row.part);
+    if (!part) {
+      part =
+        row.part === null
+          ? { path: null, label: null, spending: [] }
+          : {
+              path: row.path ?? String(row.part),
+              label: row.label ?? `Item ${row.part}`,
+              spending: [],
+            };
+      parts.set(row.part, part);
+    }
+    part.spending.push({ date: new Date(row.date), value: Number(row.value) });
+  }
+
+  const newest = Math.max(...rows.map((row) => new Date(row.date).getTime()));
+  const getNewestValue = (part: PartSpending) =>
+    part.spending.find(({ date }) => date.getTime() === newest)?.value ?? 0;
+
+  return [...parts.values()].sort(
+    (a, b) => getNewestValue(b) - getNewestValue(a),
+  );
+}
+
 /** Consumer price index per year, oldest first. */
 export async function getPriceIndex(db: PrismaClient): Promise<YearValue[]> {
   const rows = await db.values.findMany({
@@ -46,7 +113,10 @@ export async function getPriceIndex(db: PrismaClient): Promise<YearValue[]> {
     orderBy: { date: "asc" },
   });
 
-  return rows.map((row) => ({ date: row.date, value: Number(row.should ?? 0) }));
+  return rows.map((row) => ({
+    date: row.date,
+    value: Number(row.should ?? 0),
+  }));
 }
 
 /**
