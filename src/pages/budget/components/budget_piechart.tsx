@@ -1,11 +1,11 @@
 "use client";
 
 import * as React from "react";
+import { keepPreviousData } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/router";
 import {
   Cell,
-  LabelList,
   Pie,
   PieChart,
   Sector,
@@ -14,19 +14,20 @@ import {
 import { ChevronRight } from "lucide-react";
 
 import { ChartContainer, type ChartConfig } from "../../../components/ui/chart";
+import { useState } from "~/hooks/useState";
 import { api } from "~/utils/api";
 import type { ItemWithValue } from "~/server/api/routers/items";
 
 import CurrencyUtils from "~/lib/currency_utils";
+import ItemUtils from "~/lib/item_utils";
+import { YearSelect } from "./dropdown_year";
 
 export const description = "A pie chart with a label list";
 
 /** The regular budget. Its page also shows the special funds next to it. */
 const BUDGET_ITEM_ID = 0;
 const SPECIAL_FUNDS_ITEM_ID = 1;
-
-/** Smallest share whose percentage still fits into its pie slice. */
-const MIN_LABELED_SHARE = 0.05;
+const OTHER_PLANS_PATH = "02";
 
 /** Color of the amount that is booked directly on the parent item. */
 const REMAINDER_COLOR = "#94a3b8";
@@ -40,35 +41,48 @@ type BudgetEntry = {
   fill: string;
 };
 
+/** The level above an item, of which the item is a share. */
+type Parent = { label: string; total: number };
+
 /** An item whose parts are shown as one circle and one part of the list. */
 type BudgetGroup = {
   itemId: number;
   label: string;
   total: number;
   entries: BudgetEntry[];
+  /** Undefined for items at the top level. */
+  parent?: Parent;
+  /** A related item below the entries that the total does not include. */
+  notIncluded?: { path: string; label: string; value: number };
 };
+
+/** Everything below an item, next to a line that starts at its name. */
+const BRANCH_CLASS = "border-foreground/15 ml-px border-l";
+
+/** Distance of the content from that line. */
+const STEP_CLASS = "pl-4 @xl:pl-7";
 
 const EMPTY_ITEM_VALUES: ItemWithValue[] = [];
 
 const CHART_CONFIG = {} satisfies ChartConfig;
 
 const pieColors = [
-  "#ef4444",
-  "#f97316",
-  "#f59e0b",
-  "#84cc16",
-  "#22c55e",
-  "#14b8a6",
-  "#06b6d4",
-  "#3b82f6",
-  "#6366f1",
-  "#8b5cf6",
-  "#d946ef",
-  "#ec4899",
-  "#f43f5e",
-  "#a3e635",
-  "#2dd4bf",
-  "#38bdf8",
+  "#cf4f5d",
+  "#e07f4a",
+  "#e5ad47",
+  "#a5b552",
+  "#5fa873",
+  "#3f9f95",
+  "#45a0c0",
+  "#4f82c2",
+  "#6570bd",
+  "#8669b8",
+  "#aa66b0",
+  "#c8648f",
+  "#8f6152",
+  "#c29163",
+  "#7f936c",
+  "#6d8ea8",
 ];
 
 type PieSliceProps = PieSectorShapeProps & {
@@ -94,18 +108,36 @@ function useBudgetEntries(
   { enabled = true, firstColor = 0 } = {},
 ) {
   const input = { item: itemId, date: date ?? new Date(0) };
-  const options = { enabled: enabled && Boolean(date) };
+  const options = {
+    enabled: enabled && Boolean(date),
+    // Keep the old year while the new one loads, so that nothing jumps.
+    placeholderData: keepPreviousData,
+  };
   const childrenQuery = api.items.childrenWithValues.useQuery(input, options);
   const totalQuery = api.values.byItemAtDate.useQuery(input, options);
 
   const children = childrenQuery.data ?? EMPTY_ITEM_VALUES;
   const total = totalQuery.data;
+  // The difference between two years would show up as a remainder.
+  const isSameYear =
+    childrenQuery.isPlaceholderData === totalQuery.isPlaceholderData;
   const entries = React.useMemo(
-    () => buildEntries(itemId, children, total, firstColor),
-    [itemId, children, total, firstColor],
+    () =>
+      buildEntries(
+        itemId,
+        children,
+        isSameYear ? total : undefined,
+        firstColor,
+      ),
+    [itemId, children, isSameYear, total, firstColor],
   );
 
-  return { entries, total };
+  // Without the parts, an item that is still loading would look like a leaf.
+  return {
+    entries,
+    total: childrenQuery.data ? total : undefined,
+    isUpdating: childrenQuery.isPlaceholderData || totalQuery.isPlaceholderData,
+  };
 }
 
 function buildEntries(
@@ -147,45 +179,119 @@ function buildEntries(
       ];
 }
 
-export function BudgetPieChart({ itemId }: { itemId: number }) {
-  const router = useRouter();
-  const { rootId } = router.query;
+type Step = {
+  path: string;
+  label: string;
+  /** Undefined while loading. */
+  total?: number;
+  parent?: Parent;
+};
 
-  const parsedRootId =
-    typeof rootId === "string" ? parseInt(rootId, 10) : itemId;
-  const rootItemId = !isNaN(parsedRootId) ? parsedRootId : itemId;
-  const hasRoot = rootItemId !== itemId;
+/**
+ * The same layout for every item: a staircase of the levels above, the item
+ * itself and its parts, below a circle that shows the parts.
+ */
+export function BudgetPieChart({ path }: { path: string }) {
+  // The key keeps the amounts of one item from being shown for the next one.
+  return <ItemBudget key={path} path={path} />;
+}
 
-  const itemQuery = api.items.byId.useQuery({ id: itemId });
-  const rootItemQuery = api.items.byId.useQuery(
-    { id: rootItemId },
-    { enabled: hasRoot },
+function ItemBudget({ path }: { path: string }) {
+  const itemId = ItemUtils.getId(path);
+
+  // The levels from the top down to the item itself.
+  const levelsQuery = api.items.parents.useQuery({ path });
+
+  // Start with the newest year with data, not today's: the budget for the
+  // current year may not have been imported yet.
+  const datesQuery = api.years.all.useQuery();
+  const dates = datesQuery.data ?? [];
+  const selectedYear = useState((state) => state.year);
+  const setYear = useState((state) => state.setYear);
+  const budgetDate =
+    dates.find((date) => date.getUTCFullYear() === selectedYear) ?? dates[0];
+
+  const { entries, total, isUpdating } = useBudgetEntries(itemId, budgetDate);
+
+  const levels = levelsQuery.data ?? [];
+  const totalsAbove = api.useQueries((t) =>
+    levels.slice(0, -1).map((level) =>
+      t.values.byItemAtDate(
+        {
+          item: ItemUtils.getId(level.path),
+          date: budgetDate ?? new Date(0),
+        },
+        {
+          enabled: Boolean(budgetDate),
+          placeholderData: keepPreviousData,
+        },
+      ),
+    ),
   );
-  const itemLabel = itemQuery.data?.label ?? `Item ${itemId}`;
 
-  // Use the newest year with data, not today's: the budget for the current
-  // year may not have been imported yet.
-  const latestDateQuery = api.years.latest.useQuery();
-  const budgetDate = latestDateQuery.data;
-
-  const { entries, total } = useBudgetEntries(itemId, budgetDate);
-  const rootTotalQuery = api.values.byItemAtDate.useQuery(
-    { item: rootItemId, date: budgetDate ?? new Date(0) },
-    { enabled: hasRoot && Boolean(budgetDate) },
-  );
-
-  const showsFunds = itemId === BUDGET_ITEM_ID;
+  const isBudget = itemId === BUDGET_ITEM_ID;
   const funds = useBudgetEntries(SPECIAL_FUNDS_ITEM_ID, budgetDate, {
-    enabled: showsFunds,
+    enabled: isBudget,
     // Both circles share one list, so no color should appear twice.
     firstColor: entries.length,
   });
+  const otherPlansQuery = api.values.byItemAtDate.useQuery(
+    {
+      item: ItemUtils.getId(OTHER_PLANS_PATH),
+      date: budgetDate ?? new Date(0),
+    },
+    {
+      enabled: isBudget && Boolean(budgetDate),
+      placeholderData: keepPreviousData,
+    },
+  );
 
-  const groups: BudgetGroup[] = [];
-  if (total !== undefined && entries.length > 0) {
-    groups.push({ itemId, label: itemLabel, total, entries });
+  if (
+    levelsQuery.isPending ||
+    !budgetDate ||
+    total === undefined ||
+    (isBudget && (funds.total === undefined || otherPlansQuery.isPending))
+  ) {
+    return (
+      <div className="text-muted-foreground flex min-h-[400px] items-center justify-center">
+        Lade...
+      </div>
+    );
   }
-  if (showsFunds && funds.total !== undefined && funds.entries.length > 0) {
+
+  const getParent = (index: number): Parent | undefined => {
+    const label = levels[index - 1]?.label.trim();
+    const parentTotal = totalsAbove[index - 1]?.data;
+    return label !== undefined && parentTotal !== undefined
+      ? { label, total: parentTotal }
+      : undefined;
+  };
+  const stepsAbove = levels.slice(0, -1).map((level, index) => ({
+    path: level.path,
+    label: level.label.trim(),
+    total: totalsAbove[index]?.data,
+    parent: getParent(index),
+  }));
+
+  const groups: BudgetGroup[] = [
+    {
+      itemId,
+      label: levels.at(-1)?.label.trim() ?? `Item ${itemId}`,
+      total,
+      entries,
+      parent: getParent(levels.length - 1),
+      notIncluded:
+        isBudget && otherPlansQuery.data
+          ? {
+              path: OTHER_PLANS_PATH,
+              label: "Weitere Nebenpläne",
+              value: otherPlansQuery.data,
+            }
+          : undefined,
+    },
+  ];
+  // Disabled queries still return cached data, so check the item as well.
+  if (isBudget && funds.total !== undefined && funds.entries.length > 0) {
     groups.push({
       itemId: SPECIAL_FUNDS_ITEM_ID,
       label: "Sondervermögen",
@@ -194,152 +300,292 @@ export function BudgetPieChart({ itemId }: { itemId: number }) {
     });
   }
 
-  const year = budgetDate?.getUTCFullYear();
-  const caption =
-    hasRoot && total !== undefined && rootTotalQuery.data
-      ? `Geplante Ausgaben ${year} · ${formatShare(total, rootTotalQuery.data)} von „${rootItemQuery.data?.label.trim() ?? ""}“`
-      : `Geplante Ausgaben ${year}`;
+  const isDimmed =
+    isUpdating ||
+    (isBudget && funds.isUpdating) ||
+    totalsAbove.some((query) => query.isPlaceholderData);
 
   return (
-    <div>
-      <div className="pt-15 pb-10 text-center">
-        <h2
-          lang="de"
-          className="font-serif text-4xl leading-none font-semibold tracking-tight break-words hyphens-auto md:text-5xl"
-        >
-          {itemLabel}
-        </h2>
-        {/* Items without parts have no circle that could show their amount. */}
-        {total === undefined ? (
-          <div className="text-muted-foreground mt-2 text-lg">Lade...</div>
-        ) : entries.length === 0 ? (
-          <>
-            <div className="mt-2 text-lg font-semibold tabular-nums">
-              {CurrencyUtils.formatBudgetValue(total)}
-            </div>
-            <div className="text-muted-foreground text-sm">{caption}</div>
-          </>
-        ) : null}
-      </div>
-      {groups.length > 0 && (!showsFunds || funds.total !== undefined) ? (
-        <BudgetGroups
-          // Forget the highlighted entry when the item changes.
-          key={itemId}
-          groups={groups}
-          caption={caption}
-          rootItemId={hasRoot ? rootItemId : undefined}
+    <div className="relative">
+      <div className="absolute top-0 right-0 z-10">
+        <YearSelect
+          years={dates.map((date) => date.getUTCFullYear())}
+          year={budgetDate.getUTCFullYear()}
+          onSelect={setYear}
         />
-      ) : null}
+      </div>
+      <div className={isDimmed ? "opacity-50" : ""}>
+        <BudgetGroups groups={groups} stepsAbove={stepsAbove} />
+      </div>
     </div>
   );
 }
 
 /**
- * One circle per group and a single list of all entries. Pointing at an entry
+ * One circle per group above a single list of all entries. Pointing at an entry
  * highlights it in both, a click opens its page.
  */
 function BudgetGroups({
   groups,
-  caption,
-  rootItemId,
+  stepsAbove,
 }: {
+  /** The current item, followed by the items shown next to it. */
   groups: BudgetGroup[];
-  /** Says what the amounts are. */
-  caption: string;
-  /** The item whose share is shown on the next page, by default the group. */
-  rootItemId?: number;
+  stepsAbove: Step[];
 }) {
-  const router = useRouter();
   const [highlightedKey, setHighlightedKey] = React.useState<string | null>(
     null,
   );
-  const hasSeveral = groups.length > 1;
-  const largestTotal = Math.max(...groups.map((group) => group.total));
 
-  const getHref = (group: BudgetGroup, path: string) =>
-    `/item/${path}?rootId=${rootItemId ?? group.itemId}`;
+  return (
+    <div className="@container">
+      <BudgetPies
+        groups={groups}
+        highlightedKey={highlightedKey}
+        onHighlight={setHighlightedKey}
+      />
+      <div className="text-sm" onMouseLeave={() => setHighlightedKey(null)}>
+        <Staircase steps={stepsAbove}>
+          {groups.map((group, index) => (
+            <section key={group.itemId} className={index > 0 ? "mt-10" : ""}>
+              <GroupHeading group={group} isCurrent={index === 0} />
+              {group.entries.length > 0 || group.notIncluded ? (
+                <ul className={`${BRANCH_CLASS} divide-foreground/15 divide-y`}>
+                  {group.entries.map((entry) => (
+                    <BudgetRow
+                      key={entry.key}
+                      rowKey={entry.key}
+                      label={entry.label}
+                      value={entry.value}
+                      share={formatShare(entry.value, group.total)}
+                      fill={entry.fill}
+                      href={entry.path ? getHref(entry.path) : undefined}
+                      isHighlighted={entry.key === highlightedKey}
+                      onHighlight={setHighlightedKey}
+                    />
+                  ))}
+                  {group.notIncluded ? (
+                    <BudgetRow
+                      rowKey={group.notIncluded.path}
+                      label={group.notIncluded.label}
+                      note="Nicht in der Summe enthalten"
+                      value={group.notIncluded.value}
+                      href={getHref(group.notIncluded.path)}
+                      isHighlighted={group.notIncluded.path === highlightedKey}
+                      onHighlight={setHighlightedKey}
+                    />
+                  ) : null}
+                </ul>
+              ) : null}
+            </section>
+          ))}
+        </Staircase>
+      </div>
+    </div>
+  );
+}
+
+/** Links to the levels above, each one step further in, around the content. */
+function Staircase({
+  steps,
+  children,
+}: {
+  steps: Step[];
+  children: React.ReactNode;
+}) {
+  const [step, ...stepsBelow] = steps;
+  if (!step) return children;
+
+  return (
+    <>
+      <div className="text-muted-foreground flex items-baseline gap-3 pr-2">
+        <div className="min-w-0 flex-1">
+          <Link
+            href={getHref(step.path)}
+            lang="de"
+            className="hover:text-foreground inline-block py-1 font-serif text-base leading-snug break-words hyphens-auto transition-colors @xl:text-lg"
+          >
+            {step.label}
+          </Link>
+        </div>
+        {step.total !== undefined ? (
+          <LevelAmounts
+            total={step.total}
+            parent={step.parent}
+            // Phones only have room for the share.
+            amountClassName="hidden @xl:inline"
+          />
+        ) : null}
+      </div>
+      <div className={`${BRANCH_CLASS} ${STEP_CLASS}`}>
+        <Staircase steps={stepsBelow}>{children}</Staircase>
+      </div>
+    </>
+  );
+}
+
+/** The name and amount of an item, above the list of its parts. */
+function GroupHeading({
+  group,
+  isCurrent,
+}: {
+  group: BudgetGroup;
+  /** Whether the page is about this item. */
+  isCurrent: boolean;
+}) {
+  const Heading = isCurrent ? "h1" : "h2";
+
+  return (
+    // If space is tight, the amount moves below names that need the full width.
+    <div className="flex flex-wrap items-baseline gap-x-3 pt-1 pr-2 pb-1.5 @xl:flex-nowrap">
+      <Heading
+        lang="de"
+        className={`min-w-0 font-serif font-semibold break-words hyphens-auto @xl:flex-1 ${
+          isCurrent
+            ? "text-2xl leading-tight tracking-tight @xl:text-4xl"
+            : "text-xl"
+        }`}
+      >
+        {group.label}
+      </Heading>
+      <LevelAmounts
+        total={group.total}
+        parent={group.parent}
+        amountClassName={`font-semibold ${isCurrent ? "text-base @xl:text-lg" : "text-base"}`}
+      />
+    </div>
+  );
+}
+
+/**
+ * The amount of a level of the staircase and its share of the level above, in
+ * the same columns as the amounts and shares of the rows.
+ */
+function LevelAmounts({
+  total,
+  parent,
+  amountClassName,
+}: {
+  total: number;
+  parent?: Parent;
+  amountClassName: string;
+}) {
+  const share = parent ? formatShare(total, parent.total) : undefined;
+
+  return (
+    <span
+      className="ml-auto flex shrink-0 items-baseline gap-3"
+      title={parent ? `${share} von „${parent.label}“` : undefined}
+    >
+      <AmountColumns
+        amount={
+          <span className={amountClassName}>
+            {CurrencyUtils.formatBudgetValue(total)}
+          </span>
+        }
+        detail={
+          parent ? (
+            <>
+              {share}
+              <span className="sr-only"> von {parent.label}</span>
+            </>
+          ) : undefined
+        }
+      />
+      {parent ? (
+        <SharePie share={parent.total ? total / parent.total : 0} />
+      ) : (
+        <span aria-hidden className="w-4" />
+      )}
+    </span>
+  );
+}
+
+/** A tiny circle that is filled up to the share, in the column of the arrows. */
+function SharePie({ share }: { share: number }) {
+  const percent = Math.min(Math.max(share, 0), 1) * 100;
+
+  return (
+    <span
+      aria-hidden
+      className="size-4 shrink-0 self-center rounded-full"
+      style={{
+        background: `conic-gradient(var(--muted-foreground) ${percent}%, color-mix(in oklab, var(--foreground) 12%, transparent) 0)`,
+      }}
+    />
+  );
+}
+
+/** An amount and its detail, stacked on phones to leave room for long names. */
+function AmountColumns({
+  amount,
+  detail,
+}: {
+  amount: React.ReactNode;
+  detail?: React.ReactNode;
+}) {
+  return (
+    <span className="flex shrink-0 flex-col text-right tabular-nums @xl:flex-row @xl:items-baseline @xl:gap-3">
+      {/* Not wrapped, so that a hidden amount takes up no line. */}
+      {amount}
+      <span className="text-muted-foreground @xl:w-14">{detail}</span>
+    </span>
+  );
+}
+
+/** The circles of all groups that have parts, to the same scale. */
+function BudgetPies({
+  groups,
+  highlightedKey,
+  onHighlight,
+}: HighlightProps & {
+  groups: BudgetGroup[];
+  highlightedKey: string | null;
+}) {
+  const router = useRouter();
+  const pies = groups.filter((group) =>
+    group.entries.some((entry) => entry.value > 0),
+  );
+  // Leaves room for the choice of the year in the corner.
+  if (pies.length === 0) return <div className="h-12" />;
+
+  const hasSeveral = pies.length > 1;
+  const largestTotal = Math.max(...pies.map((group) => group.total));
+  // Rows without a slice should not dim the circles.
+  const highlightedSlice = pies.some((group) =>
+    group.entries.some((entry) => entry.key === highlightedKey),
+  )
+    ? highlightedKey
+    : null;
 
   return (
     <div
-      className={`grid grid-cols-[minmax(0,1fr)] gap-8 md:items-center ${
-        hasSeveral
-          ? "md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]"
-          : "md:grid-cols-[minmax(0,400px)_minmax(0,1fr)]"
+      className={`mx-auto mb-10 flex items-end gap-6 ${
+        hasSeveral ? "max-w-[480px]" : "max-w-[260px] @xl:max-w-[310px]"
       }`}
     >
-      <div
-        className={`mx-auto w-full ${hasSeveral ? "max-w-[520px]" : "max-w-[400px]"}`}
-      >
-        <div className="flex items-end gap-6">
-          {groups.map((group) => (
-            // The area shows the amount, so the width grows with its square root.
-            <div
-              key={group.itemId}
-              className="min-w-0"
-              style={{ flex: `${Math.sqrt(group.total / largestTotal)} 1 0%` }}
-            >
-              <div className="mb-1 text-center whitespace-nowrap">
-                {hasSeveral ? (
-                  <div className="text-xs sm:text-sm">{group.label}</div>
-                ) : null}
-                <div className="text-sm font-semibold tabular-nums sm:text-lg">
-                  {CurrencyUtils.formatBudgetValue(group.total)}
-                </div>
-              </div>
-              <BudgetPie
-                entries={group.entries}
-                highlightedKey={highlightedKey}
-                onHighlight={setHighlightedKey}
-                onOpen={(path) => void router.push(getHref(group, path))}
-              />
-            </div>
-          ))}
-        </div>
-        <p className="text-muted-foreground mt-2 text-center text-xs text-balance">
-          {caption}
+      {pies.map((group) => (
+        // The area shows the amount, so the width grows with its square root.
+        <div
+          key={group.itemId}
+          className="min-w-0"
+          style={{
+            flex: `${hasSeveral ? Math.sqrt(group.total / largestTotal) : 1} 1 0%`,
+          }}
+        >
           {hasSeveral ? (
-            <>
-              . Die Flächen der Kreise zeigen die Beträge im gleichen Maßstab.
-              Nicht enthalten sind zum Beispiel die Beiträge an die EU:{" "}
-              <Link href="/item/02" className="underline underline-offset-2">
-                Weitere Nebenpläne
-              </Link>
-            </>
+            <div className="text-muted-foreground mb-2 text-center text-xs whitespace-nowrap @xl:text-sm">
+              {group.label}
+            </div>
           ) : null}
-        </p>
-      </div>
-
-      <div className="text-sm" onMouseLeave={() => setHighlightedKey(null)}>
-        {groups.map((group, index) => (
-          <section key={group.itemId} className={index > 0 ? "mt-6" : ""}>
-            {hasSeveral ? (
-              <div className="border-foreground flex items-baseline gap-2 border-b px-3 pb-1.5 font-semibold sm:gap-3">
-                <h3 className="min-w-0 flex-1 font-serif text-lg">
-                  {group.label}
-                </h3>
-                <span className="tabular-nums">
-                  {CurrencyUtils.formatBudgetValue(group.total)}
-                </span>
-                {/* Keeps the amounts in line with those of the rows. */}
-                <span aria-hidden className="hidden w-14 sm:block" />
-                <span aria-hidden className="w-4" />
-              </div>
-            ) : null}
-            <ul className="divide-y">
-              {group.entries.map((entry) => (
-                <BudgetRow
-                  key={entry.key}
-                  entry={entry}
-                  total={group.total}
-                  href={entry.path ? getHref(group, entry.path) : undefined}
-                  isHighlighted={entry.key === highlightedKey}
-                  onHighlight={setHighlightedKey}
-                />
-              ))}
-            </ul>
-          </section>
-        ))}
-      </div>
+          <BudgetPie
+            entries={group.entries}
+            highlightedKey={highlightedSlice}
+            onHighlight={onHighlight}
+            onOpen={(path) => void router.push(getHref(path))}
+          />
+        </div>
+      ))}
     </div>
   );
 }
@@ -349,40 +595,49 @@ type HighlightProps = {
 };
 
 function BudgetRow({
-  entry,
-  total,
+  rowKey,
+  label,
+  note,
+  value,
+  share,
+  fill,
   href,
   isHighlighted,
   onHighlight,
 }: HighlightProps & {
-  entry: BudgetEntry;
-  total: number;
+  rowKey: string;
+  label: string;
+  note?: string;
+  value: number;
+  share?: string;
+  /** Undefined for rows without a slice in the circle. */
+  fill?: string;
   /** Undefined for entries without a page of their own. */
   href?: string;
   isHighlighted: boolean;
 }) {
-  const className = `flex items-center gap-2 px-3 py-2 sm:gap-3 ${isHighlighted ? "bg-muted" : ""}`;
+  const className = `flex items-center gap-3 py-2.5 pr-2 transition-colors ${STEP_CLASS} ${isHighlighted ? "bg-foreground/5" : ""}`;
   const content = (
     <>
       <span
         aria-hidden
-        className="size-3 shrink-0"
-        style={{ backgroundColor: entry.fill }}
+        className={`size-3 shrink-0 rounded-xs ${fill ? "" : "border-foreground/30 border"}`}
+        style={{ backgroundColor: fill }}
       />
       <span lang="de" className="min-w-0 flex-1 break-words hyphens-auto">
-        {entry.label}
+        {label}
+        {note ? (
+          <span className="text-muted-foreground block text-xs">{note}</span>
+        ) : null}
       </span>
-      {/* Stacked on phones to leave room for long names. */}
-      <span className="flex shrink-0 flex-col text-right tabular-nums sm:flex-row sm:gap-3">
-        <span>{CurrencyUtils.formatBudgetValue(entry.value)}</span>
-        <span className="text-muted-foreground sm:w-14">
-          {formatShare(entry.value, total)}
-        </span>
-      </span>
+      <AmountColumns
+        amount={CurrencyUtils.formatBudgetValue(value)}
+        detail={share}
+      />
       {href ? (
         <ChevronRight
           aria-hidden
-          className="text-muted-foreground size-4 shrink-0"
+          className={`size-4 shrink-0 transition-colors ${isHighlighted ? "text-foreground" : "text-muted-foreground/50"}`}
         />
       ) : (
         <span aria-hidden className="w-4 shrink-0" />
@@ -391,12 +646,12 @@ function BudgetRow({
   );
 
   return (
-    <li onMouseEnter={() => onHighlight(entry.key)}>
+    <li onMouseEnter={() => onHighlight(rowKey)}>
       {href ? (
         <Link
           href={href}
           className={className}
-          onFocus={() => onHighlight(entry.key)}
+          onFocus={() => onHighlight(rowKey)}
           onBlur={() => onHighlight(null)}
         >
           {content}
@@ -419,18 +674,10 @@ function BudgetPie({
   onOpen: (path: string) => void;
 }) {
   // A pie cannot show negative amounts, so they only appear in the list.
-  const slices = React.useMemo(() => {
-    const positive = entries.filter((entry) => entry.value > 0);
-    const sum = positive.reduce((total, entry) => total + entry.value, 0);
-
-    return positive.map((entry) => ({
-      ...entry,
-      shareLabel:
-        entry.value / sum >= MIN_LABELED_SHARE
-          ? `${Math.round((entry.value / sum) * 100)} %`
-          : "",
-    }));
-  }, [entries]);
+  const slices = React.useMemo(
+    () => entries.filter((entry) => entry.value > 0),
+    [entries],
+  );
 
   return (
     <ChartContainer config={CHART_CONFIG} className="aspect-square w-full">
@@ -461,26 +708,25 @@ function BudgetPie({
               <Cell
                 key={entry.key}
                 fill={entry.fill}
-                stroke={isHighlighted ? "var(--foreground)" : undefined}
-                strokeWidth={isHighlighted ? 2 : 0}
+                // A gap in the color of the page between the slices.
+                stroke="var(--color-slate-50)"
+                strokeWidth={slices.length > 1 ? 1.5 : 0}
                 style={{
                   cursor: entry.path ? "pointer" : undefined,
-                  opacity: isHighlighted ? 1 : 0.75,
+                  opacity: highlightedKey === null || isHighlighted ? 1 : 0.35,
+                  transition: "opacity 150ms",
                 }}
               />
             );
           })}
-          <LabelList
-            dataKey="shareLabel"
-            className="fill-foreground"
-            stroke="none"
-            fontSize={12}
-            style={{ pointerEvents: "none" }}
-          />
         </Pie>
       </PieChart>
     </ChartContainer>
   );
+}
+
+function getHref(path: string): string {
+  return `/item/${path}`;
 }
 
 function formatShare(value: number, total: number): string {

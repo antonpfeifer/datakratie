@@ -1,41 +1,51 @@
-import { Button } from "~/components/ui/button"
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuPortal,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from "~/components/ui/dropdown-menu"
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "~/components/ui/select";
 
-import { api } from "~/utils/api";
-
-export function DropdownMenuYears(
-    { onSelect, currentYear }: { onSelect: (year: Date) => void, currentYear: Date }) {
-    const yearsQuery = api.years.all.useQuery();
-    const years = yearsQuery.data?.map((year) => year.date).sort((a, b) => a.getFullYear() + b.getFullYear())
+/** Chooses the year whose amounts are shown. */
+export function YearSelect({
+  years,
+  year,
+  onSelect,
+}: {
+  years: number[];
+  year: number;
+  onSelect: (year: number) => void;
+}) {
   return (
-    <DropdownMenu >
-      <DropdownMenuTrigger asChild>
-        <Button variant="outline">{currentYear.getFullYear()}</Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-40" align="start">
-        {years?.map((year) => 
-                      <DropdownMenuItem key={year.getFullYear()} onSelect={() => onSelect(year)}>
-            {year.getFullYear()}
-          </DropdownMenuItem>
-            
-            )}
-
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
+    <Select
+      value={String(year)}
+      onValueChange={(value) => onSelect(Number(value))}
+    >
+      <SelectTrigger
+        aria-label="Jahr"
+        className="bg-card border-foreground/30 hover:bg-muted cursor-pointer rounded-full pr-2.5 pl-3.5 text-sm tabular-nums"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent
+        position="popper"
+        align="end"
+        className="min-w-28 rounded-lg"
+      >
+        {years.map((option) => (
+          <SelectItem
+            key={option}
+            value={String(option)}
+            className="cursor-pointer pl-3.5 text-sm tabular-nums"
+          >
+            {option}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
 }
 
-export default function ComponentAsPage() { return null; }
+export default function ComponentAsPage() {
+  return null;
+}
