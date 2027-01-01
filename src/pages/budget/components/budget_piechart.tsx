@@ -11,7 +11,6 @@ import {
   Sector,
   type PieSectorShapeProps,
 } from "recharts";
-import { ChevronRight } from "lucide-react";
 
 import { ChartContainer, type ChartConfig } from "../../../components/ui/chart";
 import { useState } from "~/hooks/useState";
@@ -42,7 +41,10 @@ type BudgetEntry = {
 };
 
 /** The level above an item, of which the item is a share. */
-type Parent = { label: string; total: number };
+type Parent = { label: string; total: number; slice?: Slice };
+
+/** Where a part lies in the circle, as fractions of it, clockwise from the top. */
+type Slice = { start: number; size: number };
 
 /** An item whose parts are shown as one circle and one part of the list. */
 type BudgetGroup = {
@@ -179,6 +181,27 @@ function buildEntries(
       ];
 }
 
+/** A pie cannot show negative amounts, so they only appear in the list. */
+function getPieEntries(entries: BudgetEntry[]): BudgetEntry[] {
+  return entries.filter((entry) => entry.value > 0);
+}
+
+/** The slices of the circle by the key of their entry. */
+function getSlices(entries: BudgetEntry[]): Map<string, Slice> {
+  const pieEntries = getPieEntries(entries);
+  const sum = pieEntries.reduce((total, entry) => total + entry.value, 0);
+  const slices = new Map<string, Slice>();
+  let start = 0;
+
+  for (const entry of pieEntries) {
+    const size = entry.value / sum;
+    slices.set(entry.key, { start, size });
+    start += size;
+  }
+
+  return slices;
+}
+
 type Step = {
   path: string;
   label: string;
@@ -229,6 +252,22 @@ function ItemBudget({ path }: { path: string }) {
     ),
   );
 
+  // The parts of the levels above, to know where the slice of a level lies.
+  const partsAbove = api.useQueries((t) =>
+    levels.slice(0, -1).map((level) =>
+      t.items.childrenWithValues(
+        {
+          item: ItemUtils.getId(level.path),
+          date: budgetDate ?? new Date(0),
+        },
+        {
+          enabled: Boolean(budgetDate),
+          placeholderData: keepPreviousData,
+        },
+      ),
+    ),
+  );
+
   const isBudget = itemId === BUDGET_ITEM_ID;
   const funds = useBudgetEntries(SPECIAL_FUNDS_ITEM_ID, budgetDate, {
     enabled: isBudget,
@@ -260,11 +299,23 @@ function ItemBudget({ path }: { path: string }) {
   }
 
   const getParent = (index: number): Parent | undefined => {
-    const label = levels[index - 1]?.label.trim();
-    const parentTotal = totalsAbove[index - 1]?.data;
-    return label !== undefined && parentTotal !== undefined
-      ? { label, total: parentTotal }
-      : undefined;
+    const level = levels[index];
+    const levelAbove = levels[index - 1];
+    const totalAbove = totalsAbove[index - 1]?.data;
+    if (!level || !levelAbove || totalAbove === undefined) return undefined;
+
+    const entriesAbove = buildEntries(
+      ItemUtils.getId(levelAbove.path),
+      partsAbove[index - 1]?.data ?? [],
+      totalAbove,
+      0,
+    );
+
+    return {
+      label: levelAbove.label.trim(),
+      total: totalAbove,
+      slice: getSlices(entriesAbove).get(level.path),
+    };
   };
   const stepsAbove = levels.slice(0, -1).map((level, index) => ({
     path: level.path,
@@ -303,7 +354,7 @@ function ItemBudget({ path }: { path: string }) {
   const isDimmed =
     isUpdating ||
     (isBudget && funds.isUpdating) ||
-    totalsAbove.some((query) => query.isPlaceholderData);
+    [...totalsAbove, ...partsAbove].some((query) => query.isPlaceholderData);
 
   return (
     <div className="relative">
@@ -346,39 +397,48 @@ function BudgetGroups({
       />
       <div className="text-sm" onMouseLeave={() => setHighlightedKey(null)}>
         <Staircase steps={stepsAbove}>
-          {groups.map((group, index) => (
-            <section key={group.itemId} className={index > 0 ? "mt-10" : ""}>
-              <GroupHeading group={group} isCurrent={index === 0} />
-              {group.entries.length > 0 || group.notIncluded ? (
-                <ul className={`${BRANCH_CLASS} divide-foreground/15 divide-y`}>
-                  {group.entries.map((entry) => (
-                    <BudgetRow
-                      key={entry.key}
-                      rowKey={entry.key}
-                      label={entry.label}
-                      value={entry.value}
-                      share={formatShare(entry.value, group.total)}
-                      fill={entry.fill}
-                      href={entry.path ? getHref(entry.path) : undefined}
-                      isHighlighted={entry.key === highlightedKey}
-                      onHighlight={setHighlightedKey}
-                    />
-                  ))}
-                  {group.notIncluded ? (
-                    <BudgetRow
-                      rowKey={group.notIncluded.path}
-                      label={group.notIncluded.label}
-                      note="Nicht in der Summe enthalten"
-                      value={group.notIncluded.value}
-                      href={getHref(group.notIncluded.path)}
-                      isHighlighted={group.notIncluded.path === highlightedKey}
-                      onHighlight={setHighlightedKey}
-                    />
-                  ) : null}
-                </ul>
-              ) : null}
-            </section>
-          ))}
+          {groups.map((group, index) => {
+            const slices = getSlices(group.entries);
+
+            return (
+              <section key={group.itemId} className={index > 0 ? "mt-10" : ""}>
+                <GroupHeading group={group} isCurrent={index === 0} />
+                {group.entries.length > 0 || group.notIncluded ? (
+                  <ul
+                    className={`${BRANCH_CLASS} divide-foreground/15 divide-y`}
+                  >
+                    {group.entries.map((entry) => (
+                      <BudgetRow
+                        key={entry.key}
+                        rowKey={entry.key}
+                        label={entry.label}
+                        value={entry.value}
+                        share={formatShare(entry.value, group.total)}
+                        fill={entry.fill}
+                        slice={slices.get(entry.key)}
+                        href={entry.path ? getHref(entry.path) : undefined}
+                        isHighlighted={entry.key === highlightedKey}
+                        onHighlight={setHighlightedKey}
+                      />
+                    ))}
+                    {group.notIncluded ? (
+                      <BudgetRow
+                        rowKey={group.notIncluded.path}
+                        label={group.notIncluded.label}
+                        note="Nicht in der Summe enthalten"
+                        value={group.notIncluded.value}
+                        href={getHref(group.notIncluded.path)}
+                        isHighlighted={
+                          group.notIncluded.path === highlightedKey
+                        }
+                        onHighlight={setHighlightedKey}
+                      />
+                    ) : null}
+                  </ul>
+                ) : null}
+              </section>
+            );
+          })}
         </Staircase>
       </div>
     </div>
@@ -492,27 +552,44 @@ function LevelAmounts({
           ) : undefined
         }
       />
-      {parent ? (
-        <SharePie share={parent.total ? total / parent.total : 0} />
-      ) : (
-        <span aria-hidden className="w-4" />
-      )}
+      <SlicePie slice={parent?.slice} />
     </span>
   );
 }
 
-/** A tiny circle that is filled up to the share, in the column of the arrows. */
-function SharePie({ share }: { share: number }) {
-  const percent = Math.min(Math.max(share, 0), 1) * 100;
+/**
+ * A tiny copy of the circle that only shows one slice, at the same place. Takes
+ * up the same space without a slice, so that the columns line up.
+ */
+function SlicePie({
+  slice,
+  fill = "var(--muted-foreground)",
+}: {
+  slice?: Slice;
+  fill?: string;
+}) {
+  if (!slice) return <span aria-hidden className="w-6 shrink-0" />;
 
   return (
-    <span
+    <svg
       aria-hidden
-      className="size-4 shrink-0 self-center rounded-full"
-      style={{
-        background: `conic-gradient(var(--muted-foreground) ${percent}%, color-mix(in oklab, var(--foreground) 12%, transparent) 0)`,
-      }}
-    />
+      viewBox="0 0 20 20"
+      className="size-6 shrink-0 -rotate-90 self-center"
+    >
+      <circle cx="10" cy="10" r="10" className="fill-foreground/10" />
+      {/* The stroke covers the circle from its center to its edge. */}
+      <circle
+        cx="10"
+        cy="10"
+        r="5"
+        fill="none"
+        stroke={fill}
+        strokeWidth="10"
+        pathLength="1"
+        strokeDasharray={`${slice.size} 1`}
+        strokeDashoffset={-slice.start}
+      />
+    </svg>
   );
 }
 
@@ -601,6 +678,7 @@ function BudgetRow({
   value,
   share,
   fill,
+  slice,
   href,
   isHighlighted,
   onHighlight,
@@ -610,8 +688,10 @@ function BudgetRow({
   note?: string;
   value: number;
   share?: string;
-  /** Undefined for rows without a slice in the circle. */
+  /** Undefined for rows that are no part of the circle. */
   fill?: string;
+  /** Undefined for rows without a slice in the circle. */
+  slice?: Slice;
   /** Undefined for entries without a page of their own. */
   href?: string;
   isHighlighted: boolean;
@@ -634,14 +714,7 @@ function BudgetRow({
         amount={CurrencyUtils.formatBudgetValue(value)}
         detail={share}
       />
-      {href ? (
-        <ChevronRight
-          aria-hidden
-          className={`size-4 shrink-0 transition-colors ${isHighlighted ? "text-foreground" : "text-muted-foreground/50"}`}
-        />
-      ) : (
-        <span aria-hidden className="w-4 shrink-0" />
-      )}
+      <SlicePie slice={slice} fill={fill} />
     </>
   );
 
@@ -673,11 +746,7 @@ function BudgetPie({
   highlightedKey: string | null;
   onOpen: (path: string) => void;
 }) {
-  // A pie cannot show negative amounts, so they only appear in the list.
-  const slices = React.useMemo(
-    () => entries.filter((entry) => entry.value > 0),
-    [entries],
-  );
+  const slices = React.useMemo(() => getPieEntries(entries), [entries]);
 
   return (
     <ChartContainer config={CHART_CONFIG} className="aspect-square w-full">
