@@ -1,6 +1,5 @@
 import { keepPreviousData } from "@tanstack/react-query";
-import { useState, type ChartModifier, type Item } from "~/hooks/useState";
-import type { History } from "~/server/api/routers/values";
+import { useState, type Item } from "~/hooks/useState";
 import { api } from "~/utils/api";
 import { ChartModifiers } from "./chart_modifiers";
 import { HistoryChart } from "./history_chart";
@@ -38,13 +37,6 @@ function HistoryCard({ item }: { item: Item }) {
       <div className="flex flex-col gap-3 border-b p-4">
         <h3 className="font-serif text-2xl font-semibold">Ausgaben pro Jahr</h3>
         <ChartModifiers />
-        <p className="text-muted-foreground text-sm">
-          {isUpdating
-            ? "Lade Verlauf…"
-            : history
-              ? describe(history, modifier)
-              : "Der Verlauf konnte nicht geladen werden."}
-        </p>
       </div>
       <div
         className={`flex h-[316px] items-center justify-center py-2 ${isUpdating ? "opacity-50" : ""}`}
@@ -55,32 +47,18 @@ function HistoryCard({ item }: { item: Item }) {
             tooltipLabel={item.label ?? `Item ${item.id}`}
             unit={history.unit}
           />
-        ) : !isUpdating && history ? (
+        ) : (
           <p className="text-muted-foreground px-4 text-sm">
-            Keine Werte für diesen Posten gefunden.
+            {isUpdating
+              ? "Lade Verlauf…"
+              : history
+                ? "Keine Werte für diesen Posten gefunden."
+                : "Der Verlauf konnte nicht geladen werden."}
           </p>
-        ) : null}
+        )}
       </div>
     </section>
   );
-}
-
-function describe(history: History, modifier: ChartModifier | null): string {
-  const omitted = history.omittedYears.join(", ");
-
-  if (modifier?.type === "inflation") {
-    return (
-      `Ausgaben in Preisen von ${history.priceYear}, berechnet nach dem Verbraucherpreisindex.` +
-      (omitted ? ` Ohne ${omitted}: noch kein Preisindex vorhanden.` : "")
-    );
-  }
-  if (modifier?.type === "relative") {
-    return (
-      `Ausgaben im Verhältnis zu „${modifier.item.label}“ (= 100 %).` +
-      (omitted ? ` Ohne ${omitted}: keine Vergleichswerte vorhanden.` : "")
-    );
-  }
-  return "Geplante Beträge in Preisen des jeweiligen Jahres.";
 }
 
 export default function ComponentAsPage() {
