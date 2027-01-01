@@ -16,6 +16,14 @@ export default function ItemPage() {
   const itemPath: string | undefined =
     typeof path === "string" ? path : undefined;
 
+  const itemId = itemPath ? ItemUtils.getId(itemPath) : undefined;
+
+  const itemQuery = api.items.byId.useQuery(
+    { id: itemId ?? 0 },
+    { enabled: itemId !== undefined },
+  );
+
+  // Keep this below all hooks: the path is undefined on the first render.
   if (!itemPath) {
     return (
       <main className="flex min-h-screen w-full items-start justify-center bg-slate-50 p-6">
@@ -23,20 +31,6 @@ export default function ItemPage() {
       </main>
     );
   }
-
-  const itemId = ItemUtils.getId(itemPath);
-
-  const currentYearDate = new Date(`${new Date().getFullYear()}-01-01`);
-
-  const childrenQuery = api.items.childrenWithValues.useQuery(
-    { item: ItemUtils.getId(itemPath), date: currentYearDate },
-    { enabled: itemPath !== undefined },
-  );
-
-  const itemQuery = api.items.byId.useQuery(
-    { id: itemId },
-    { enabled: itemId !== undefined },
-  );
 
   const item = itemQuery.data
     ? { id: itemQuery.data.id, label: itemQuery.data.label, description: null }

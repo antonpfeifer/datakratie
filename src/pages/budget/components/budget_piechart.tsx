@@ -60,7 +60,6 @@ const renderPieSlice = (props: PieSliceProps) => {
 export function BudgetPieChart({ itemId }: { itemId: number }) {
   const router = useRouter();
   const { rootId } = router.query;
-  const [currentYear] = React.useState(new Date());
   const [selectedPath, setSelectedPath] = React.useState<string>();
 
   const parsedRootId =
@@ -79,22 +78,31 @@ export function BudgetPieChart({ itemId }: { itemId: number }) {
     currentParentQuery.data?.label ?? `Item ${currentParentId}`;
   const rootItemLabel = rootItemQuery.data?.label ?? currentParentLabel;
 
-  const currentYearDate = new Date(`${currentYear.getFullYear()}-01-01`);
+  // Use the newest year with data, not today's: the budget for the current
+  // year may not have been imported yet.
+  const latestDateQuery = api.years.latest.useQuery();
+  const budgetDate = latestDateQuery.data ?? new Date(0);
+  const hasBudgetDate = Boolean(latestDateQuery.data);
 
-  const chartQuery = api.items.childrenWithValues.useQuery({
-    item: currentParentId,
-    date: currentYearDate,
-  });
+  const chartQuery = api.items.childrenWithValues.useQuery(
+    { item: currentParentId, date: budgetDate },
+    { enabled: hasBudgetDate },
+  );
 
-  const currentParentOwnValueQuery = api.values.byItemAtDate.useQuery({
-    item: currentParentId,
-    date: currentYearDate,
-  });
+  const currentParentOwnValueQuery = api.values.byItemAtDate.useQuery(
+    { item: currentParentId, date: budgetDate },
+    { enabled: hasBudgetDate },
+  );
 
-  const rootChartQuery = api.items.childrenWithValues.useQuery({
-    item: rootItemId,
-    date: currentYearDate,
-  });
+  const rootChartQuery = api.items.childrenWithValues.useQuery(
+    { item: rootItemId, date: budgetDate },
+    { enabled: hasBudgetDate },
+  );
+
+  const isLoadingTotal =
+    latestDateQuery.isLoading ||
+    chartQuery.isLoading ||
+    currentParentOwnValueQuery.isLoading;
 
   const rawData = chartQuery.data ?? EMPTY_ITEM_VALUES;
   const rawRootData = rootChartQuery.data ?? EMPTY_ITEM_VALUES;
@@ -198,7 +206,9 @@ export function BudgetPieChart({ itemId }: { itemId: number }) {
             {currentParentLabel}
           </h2>
           <div className="text-muted-foreground mt-2 text-lg">
-            {CurrencyUtils.formatBudgetValue(currentParentDisplayTotal)}
+            {isLoadingTotal
+              ? "Lade..."
+              : CurrencyUtils.formatBudgetValue(currentParentDisplayTotal)}
           </div>
         </div>
         {chartData.length > 0 ? (

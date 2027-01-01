@@ -10,20 +10,21 @@ import {
 import { HistoryChart } from "./history_chart";
 
 export const HistoryChartCard = ({ item }: { item: Item | null }) => {
+  const chartQuery = api.values.byItemAndModifiers.useQuery(
+    { item: item?.id ?? 0, modifiers: [] },
+    { enabled: item !== null },
+  );
+
   if (!item) {
     return <></>;
   }
-  const chartQuery = api.values.byItemAndModifiers.useQuery({
-    item: item.id,
-    modifiers: [],
-  });
 
   const chartData =
     chartQuery.data?.map((entry: any) => {
       return { date: entry.date.toISOString(), value: Number(entry.value) };
     }) ?? [];
 
-  const label = item?.label ?? `Item ${item?.id ?? "?"}`;
+  const label = item.label ?? `Item ${item.id}`;
 
   return (
     <div className="pt-10 pb-20">
