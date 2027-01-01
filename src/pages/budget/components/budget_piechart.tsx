@@ -20,7 +20,26 @@ import CurrencyUtils from "~/lib/currency_utils";
 
 export const description = "A pie chart with a label list";
 
+/** Smallest share whose percentage still fits into its pie slice. */
+const MIN_LABELED_SHARE = 0.05;
+
+/** Key and color of the amount that is booked directly on the parent item. */
+const REMAINDER_KEY = "remainder";
+const REMAINDER_COLOR = "#94a3b8";
+
+type BudgetEntry = {
+  key: string;
+  /** Undefined for the remainder, which has no page of its own. */
+  path?: string;
+  label: string;
+  description: string;
+  value: number;
+  fill: string;
+};
+
 const EMPTY_ITEM_VALUES: ItemWithValue[] = [];
+
+const CHART_CONFIG = {} satisfies ChartConfig;
 
 const pieColors = [
   "#ef4444",
@@ -42,11 +61,11 @@ const pieColors = [
 ];
 
 type PieSliceProps = PieSectorShapeProps & {
-  selectedPath?: string;
+  selectedKey?: string;
 };
 
 const renderPieSlice = (props: PieSliceProps) => {
-  const isSelected = props.payload?.path === props.selectedPath;
+  const isSelected = props.payload?.key === props.selectedKey;
   const outerRadius = Number(props.outerRadius ?? 0);
 
   return (
@@ -60,7 +79,7 @@ const renderPieSlice = (props: PieSliceProps) => {
 export function BudgetPieChart({ itemId }: { itemId: number }) {
   const router = useRouter();
   const { rootId } = router.query;
-  const [selectedPath, setSelectedPath] = React.useState<string>();
+  const [selectedKey, setSelectedKey] = React.useState<string>();
 
   const parsedRootId =
     typeof rootId === "string" ? parseInt(rootId, 10) : itemId;
@@ -89,107 +108,76 @@ export function BudgetPieChart({ itemId }: { itemId: number }) {
     { enabled: hasBudgetDate },
   );
 
-  const currentParentOwnValueQuery = api.values.byItemAtDate.useQuery(
+  const parentTotalQuery = api.values.byItemAtDate.useQuery(
     { item: currentParentId, date: budgetDate },
     { enabled: hasBudgetDate },
   );
 
-  const rootChartQuery = api.items.childrenWithValues.useQuery(
+  const rootTotalQuery = api.values.byItemAtDate.useQuery(
     { item: rootItemId, date: budgetDate },
     { enabled: hasBudgetDate },
   );
 
   const isLoadingTotal =
-    latestDateQuery.isLoading ||
-    chartQuery.isLoading ||
-    currentParentOwnValueQuery.isLoading;
+    latestDateQuery.isLoading || parentTotalQuery.isLoading;
 
   const rawData = chartQuery.data ?? EMPTY_ITEM_VALUES;
-  const rawRootData = rootChartQuery.data ?? EMPTY_ITEM_VALUES;
+  const parentTotal = parentTotalQuery.data;
+  const rootTotal = rootTotalQuery.data ?? 0;
 
-  const chartData = React.useMemo(
-    () =>
-      rawData
-        .map((entry, index) => {
-          const value = Number(entry.value ?? 0);
+  const entries = React.useMemo<BudgetEntry[]>(() => {
+    const children = rawData
+      .filter((entry) => entry.value !== 0)
+      .sort((a, b) => b.value - a.value)
+      .map((entry, index) => ({
+        key: entry.path,
+        path: entry.path,
+        label: entry.label.trim(),
+        description: entry.description,
+        value: entry.value,
+        fill: pieColors[index % pieColors.length]!,
+      }));
 
-          return {
-            ...entry,
-            value,
-            pieValue: Math.abs(value),
-            colorKey: `item_${entry.path}`,
-            fill: pieColors[index % pieColors.length],
-          };
-        })
-        .filter(
-          (entry) => Number.isFinite(entry.pieValue) && entry.pieValue > 0,
-        ),
-    [rawData],
-  );
-
-  const currentParentTotal = React.useMemo(
-    () => rawData.reduce((sum, item) => sum + Math.abs(item.value), 0),
-    [rawData],
-  );
-
-  const currentParentDisplayTotal =
-    rawData.length === 0
-      ? Math.abs(currentParentOwnValueQuery.data ?? 0)
-      : currentParentTotal;
-
-  const rootTotal = React.useMemo(() => {
-    if (rootItemId === currentParentId) {
-      return currentParentDisplayTotal;
+    if (children.length === 0 || parentTotal === undefined) {
+      return children;
     }
 
-    return rawRootData.reduce((sum, item) => sum + Math.abs(item.value), 0);
-  }, [currentParentId, currentParentDisplayTotal, rawRootData, rootItemId]);
+    // Spending can also be booked on the parent itself. Show it as its own
+    // entry so that the parts add up to the total.
+    const remainder =
+      parentTotal - children.reduce((sum, entry) => sum + entry.value, 0);
 
-  const chartConfig = React.useMemo<ChartConfig>(() => {
-    const config: ChartConfig = {
-      value: {
-        label: "Summe",
-      },
-    };
+    return remainder === 0
+      ? children
+      : [
+          ...children,
+          {
+            key: REMAINDER_KEY,
+            label: "Nicht weiter aufgeschlüsselt",
+            description:
+              "Ausgaben, die keinem der anderen Unterposten zugeordnet sind.",
+            value: remainder,
+            fill: REMAINDER_COLOR,
+          },
+        ];
+  }, [rawData, parentTotal]);
 
-    chartData.forEach((entry, index) => {
-      config[entry.colorKey] = {
-        label: entry.label,
-        color: pieColors[index % pieColors.length],
-      };
-    });
+  // A pie cannot show negative amounts, so they only appear in the list.
+  const slices = React.useMemo(() => {
+    const positive = entries.filter((entry) => entry.value > 0);
+    const sum = positive.reduce((total, entry) => total + entry.value, 0);
 
-    return config;
-  }, [chartData]);
+    return positive.map((entry) => ({
+      ...entry,
+      shareLabel:
+        entry.value / sum >= MIN_LABELED_SHARE
+          ? `${Math.round((entry.value / sum) * 100)} %`
+          : "",
+    }));
+  }, [entries]);
 
-  React.useEffect(() => {
-    if (chartData.length === 0) {
-      setSelectedPath(undefined);
-      return;
-    }
-
-    if (
-      !selectedPath ||
-      !chartData.some((entry) => entry.path === selectedPath)
-    ) {
-      setSelectedPath(chartData[0]?.path);
-    }
-  }, [chartData, selectedPath]);
-
-  const selectedEntry = React.useMemo(
-    () => chartData.find((entry) => entry.path === selectedPath),
-    [chartData, selectedPath],
-  );
-
-  const selectedSliceValue = Math.abs(selectedEntry?.value ?? 0);
-  const percentageOfParent =
-    currentParentTotal > 0
-      ? Math.round((selectedSliceValue / currentParentTotal) * 1000) / 10
-      : 0;
-  const percentageOfRoot =
-    rootTotal > 0
-      ? Math.round((selectedSliceValue / rootTotal) * 1000) / 10
-      : 0;
+  const selectedEntry =
+    entries.find((entry) => entry.key === selectedKey) ?? entries[0];
 
   const drillDown = (nextParentPath: string) => {
     void router.push({
@@ -200,119 +188,128 @@ export function BudgetPieChart({ itemId }: { itemId: number }) {
 
   return (
     <div>
-      <div>
-        <div className="pt-15 pb-15 text-center">
-          <h2 className="font-serif text-4xl leading-none font-semibold tracking-tight md:text-5xl">
-            {currentParentLabel}
-          </h2>
-          <div className="text-muted-foreground mt-2 text-lg">
-            {isLoadingTotal
-              ? "Lade..."
-              : CurrencyUtils.formatBudgetValue(currentParentDisplayTotal)}
-          </div>
+      <div className="pt-15 pb-15 text-center">
+        <h2 className="font-serif text-4xl leading-none font-semibold tracking-tight md:text-5xl">
+          {currentParentLabel}
+        </h2>
+        <div className="text-muted-foreground mt-2 text-lg">
+          {isLoadingTotal
+            ? "Lade..."
+            : CurrencyUtils.formatBudgetValue(parentTotal ?? 0)}
         </div>
-        {chartData.length > 0 ? (
-          <div className="grid gap-4 md:grid-cols-[minmax(0,400px)_1fr] md:items-center">
-            <div className="grid gap-3">
-              <ChartContainer
-                config={chartConfig}
-                className="[&_.recharts-text]:fill-background mx-auto h-[400px] w-full max-w-[400px]"
-              >
-                <PieChart>
-                  <Pie
-                    data={chartData}
-                    dataKey="pieValue"
-                    labelLine={false}
-                    nameKey="label"
-                    isAnimationActive={false}
-                    shape={(props: PieSectorShapeProps) =>
-                      renderPieSlice({ ...props, selectedPath })
-                    }
-                  >
-                    {chartData.map((entry) => {
-                      const isSelected = entry.path === selectedPath;
-
-                      return (
-                        <Cell
-                          key={entry.path}
-                          fill={entry.fill}
-                          stroke={isSelected ? "var(--foreground)" : undefined}
-                          strokeWidth={isSelected ? 2 : 0}
-                          style={{
-                            strokeColor: isSelected
-                              ? "var(--background)"
-                              : undefined,
-                            cursor: "pointer",
-                            opacity: isSelected ? 1 : 0.75,
-                          }}
-                          onClick={() => setSelectedPath(entry.path)}
-                        />
-                      );
-                    })}
-                    <LabelList
-                      dataKey="label"
-                      className="fill-background"
-                      stroke="none"
-                      fontSize={12}
-                      style={{ pointerEvents: "none" }}
-                      formatter={(value) => String(value ?? "")}
-                    />
-                  </Pie>
-                  {/* <ChartLegend
-                  content={<ChartLegendContent nameKey="colorKey" />}
-                  className="-translate-y-2 flex-wrap gap-2 *:basis-1/4 *:justify-center"
-                /> */}
-                </PieChart>
-              </ChartContainer>
-            </div>
-
-            <div className="bg-muted/20 grid gap-3 p-4 text-sm">
-              {selectedEntry ? (
-                <>
-                  <div>
-                    <div className="text-foreground text-lg font-semibold">
-                      {CurrencyUtils.formatBudgetValue(selectedEntry.value)}
-                    </div>
-                    <div className="text-muted-foreground text-sm">
-                      {selectedEntry.label}
-                    </div>
-                  </div>
-                  <div className="text-muted-foreground">
-                    {formatPercent(percentageOfParent)} von „
-                    {currentParentLabel}“
-                  </div>{" "}
-                  {rootItemLabel !== currentParentLabel ? (
-                    <div className="text-muted-foreground">
-                      {formatPercent(percentageOfRoot)} von {rootItemLabel}
-                    </div>
-                  ) : null}
-                  <div>{selectedEntry.description}</div>
-                  <Button
-                    type="button"
-                    className="mt-2 w-fit"
-                    onClick={() => drillDown(selectedEntry.path)}
-                  >
-                    Tiefer anzeigen
-                  </Button>
-                </>
-              ) : (
-                <div className="text-muted-foreground">
-                  Wähle ein Element im Diagramm aus.
-                </div>
-              )}
-            </div>
+        {latestDateQuery.data ? (
+          <div className="text-muted-foreground text-sm">
+            Geplante Ausgaben {latestDateQuery.data.getUTCFullYear()}
           </div>
         ) : null}
       </div>
+      {entries.length > 0 ? (
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-[minmax(0,400px)_minmax(0,1fr)] md:items-center">
+          <ChartContainer
+            config={CHART_CONFIG}
+            className="mx-auto h-[400px] w-full max-w-[400px]"
+          >
+            <PieChart>
+              <Pie
+                data={slices}
+                dataKey="value"
+                nameKey="label"
+                startAngle={90}
+                endAngle={-270}
+                isAnimationActive={false}
+                shape={(props: PieSectorShapeProps) =>
+                  renderPieSlice({ ...props, selectedKey: selectedEntry?.key })
+                }
+              >
+                {slices.map((entry) => {
+                  const isSelected = entry.key === selectedEntry?.key;
+
+                  return (
+                    <Cell
+                      key={entry.key}
+                      fill={entry.fill}
+                      stroke={isSelected ? "var(--foreground)" : undefined}
+                      strokeWidth={isSelected ? 2 : 0}
+                      style={{
+                        cursor: "pointer",
+                        opacity: isSelected ? 1 : 0.75,
+                      }}
+                      onClick={() => setSelectedKey(entry.key)}
+                    />
+                  );
+                })}
+                <LabelList
+                  dataKey="shareLabel"
+                  className="fill-foreground"
+                  stroke="none"
+                  fontSize={12}
+                  style={{ pointerEvents: "none" }}
+                />
+              </Pie>
+            </PieChart>
+          </ChartContainer>
+
+          <ul className="divide-y text-sm">
+            {entries.map((entry) => {
+              const isSelected = entry.key === selectedEntry?.key;
+
+              return (
+                <li key={entry.key} className={isSelected ? "bg-muted/50" : ""}>
+                  <button
+                    type="button"
+                    aria-expanded={isSelected}
+                    className="hover:bg-muted/50 flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left"
+                    onClick={() => setSelectedKey(entry.key)}
+                  >
+                    <span
+                      aria-hidden
+                      className="size-3 shrink-0"
+                      style={{ backgroundColor: entry.fill }}
+                    />
+                    <span
+                      className={`min-w-0 flex-1 ${isSelected ? "font-semibold" : ""}`}
+                    >
+                      {entry.label}
+                    </span>
+                    <span className="shrink-0 tabular-nums">
+                      {CurrencyUtils.formatBudgetValue(entry.value)}
+                    </span>
+                    <span className="text-muted-foreground w-14 shrink-0 text-right tabular-nums">
+                      {formatShare(entry.value, parentTotal)}
+                    </span>
+                  </button>
+                  {isSelected ? (
+                    <div className="grid gap-2 pr-3 pb-3 pl-9">
+                      <div>{entry.description}</div>
+                      {rootItemId !== currentParentId ? (
+                        <div className="text-muted-foreground">
+                          {formatShare(entry.value, rootTotal)} von „
+                          {rootItemLabel.trim()}“
+                        </div>
+                      ) : null}
+                      {entry.path ? (
+                        <Button
+                          type="button"
+                          className="w-fit"
+                          onClick={() => drillDown(entry.path!)}
+                        >
+                          Tiefer anzeigen
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }
 
-function formatPercent(value: number): string {
-  return `${new Intl.NumberFormat("de-DE", {
-    minimumFractionDigits: value % 1 === 0 ? 0 : 1,
-    maximumFractionDigits: 1,
-  }).format(value)}%`;
+function formatShare(value: number, total: number | undefined): string {
+  return total ? CurrencyUtils.formatPercent((value / total) * 100) : "–";
 }
 
 export default function ComponentAsPage() {

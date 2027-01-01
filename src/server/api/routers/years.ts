@@ -2,13 +2,17 @@ import { Prisma } from "generated/prisma";
 import { z } from "zod";
 
 import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
+import { CPI_ITEM_ID } from "~/server/budget";
 
 export type ItemWithValue = {id: number, value: number, label: string};
 
 export const yearsRouter = createTRPCRouter({
-    /** Newest budget date that has values, or null if there are none. */
+    /** Newest date with budget values (not just a price index), or null. */
     latest: publicProcedure.query(async ({ ctx }) => {
-        const res = await ctx.db.values.aggregate({ _max: { date: true } });
+        const res = await ctx.db.values.aggregate({
+            where: { titles: { item: { not: CPI_ITEM_ID } } },
+            _max: { date: true },
+        });
 
         return res._max.date;
     }),

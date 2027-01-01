@@ -10,7 +10,7 @@ export default function HistoryPage() {
 
   return (
     <SidebarProvider>
-      <main className="flex min-h-screen items-center justify-center bg-gradient-to-b from-[#2e026d] to-[#15162c] p-6">
+      <main className="flex min-h-screen w-full min-w-0 items-center justify-center bg-gradient-to-b from-[#2e026d] to-[#15162c] p-6">
         <div className="flex w-full max-w-6xl gap-4">
           <PageSidebarNav />
           <SidebarInset className="flex flex-col gap-4">

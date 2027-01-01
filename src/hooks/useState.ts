@@ -1,7 +1,13 @@
 import { create } from 'zustand'
 
-export const useState = create<ItemController>((set) => ({
+export type ChartModifier =
+  | { type: "inflation" }
+  | { type: "relative"; item: { id: number; label: string } }
+
+export const useState = create<ItemController & ModifierController>((set) => ({
   item: null,
+  modifier: null,
+  setModifier: (modifier) => set({ modifier }),
   setItem: (item) => set({ item }),
 }))
 
@@ -11,6 +17,11 @@ export type Title = {id: number, description: string};
 
 export type TitlesState = {titles: Title[]};
 
+
+export type ModifierController = {
+  modifier: ChartModifier | null
+  setModifier: (modifier: ChartModifier | null) => void
+}
 
 export type ItemController = ItemState & {setItem: (item: Item | null) => void}
 
