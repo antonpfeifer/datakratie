@@ -111,7 +111,7 @@ function Chip({
       aria-pressed={isActive}
       aria-haspopup={opensDialog ? "dialog" : undefined}
       onClick={onClick}
-      className={`focus-visible:ring-ring inline-flex h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
+      className={`focus-visible:ring-ring inline-flex h-8 max-w-full cursor-pointer items-center gap-1.5 border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
         isActive
           ? "border-primary bg-primary text-primary-foreground"
           : "border-muted-foreground/50 bg-background hover:border-foreground hover:bg-muted"
