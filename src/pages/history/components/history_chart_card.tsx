@@ -1,28 +1,32 @@
+import { keepPreviousData } from "@tanstack/react-query";
 import { useState, type ChartModifier, type Item } from "~/hooks/useState";
 import type { History } from "~/server/api/routers/values";
 import { api } from "~/utils/api";
 import { ChartModifiers } from "./chart_modifiers";
 import { HistoryChart } from "./history_chart";
 
-export const HistoryChartCard = ({ item }: { item: Item | null }) => {
+export const HistoryChartCard = ({ item }: { item: Item | null }) =>
+  // The key keeps the chart of one item from being shown for the next one.
+  item ? <HistoryCard key={item.id} item={item} /> : null;
+
+/** The chart with the controls that change it, in one frame. */
+function HistoryCard({ item }: { item: Item }) {
   const modifier = useState((state) => state.modifier);
 
   const chartQuery = api.values.history.useQuery(
     {
-      item: item?.id ?? 0,
+      item: item.id,
       modifier:
         modifier?.type === "relative"
           ? { type: "relative", item: modifier.item.id }
           : modifier,
     },
-    { enabled: item !== null },
+    // Keep the old chart while the new one loads, so that nothing jumps.
+    { placeholderData: keepPreviousData },
   );
 
-  if (!item) {
-    return <></>;
-  }
-
   const history = chartQuery.data;
+  const isUpdating = chartQuery.isLoading || chartQuery.isPlaceholderData;
   const chartData =
     history?.points.map(({ date, value }) => ({
       date: date.toISOString(),
@@ -30,33 +34,36 @@ export const HistoryChartCard = ({ item }: { item: Item | null }) => {
     })) ?? [];
 
   return (
-    <div className="flex flex-col gap-4 pt-10 pb-20">
-      <ChartModifiers />
-      {chartQuery.isLoading ? (
-        <p className="text-muted-foreground text-sm">Lade Verlauf…</p>
-      ) : chartQuery.isError ? (
+    <section className="bg-card mt-10 mb-20 border">
+      <div className="flex flex-col gap-3 border-b p-4">
+        <h3 className="font-serif text-2xl font-semibold">Ausgaben pro Jahr</h3>
+        <ChartModifiers />
         <p className="text-muted-foreground text-sm">
-          Der Verlauf konnte nicht geladen werden.
+          {isUpdating
+            ? "Lade Verlauf…"
+            : history
+              ? describe(history, modifier)
+              : "Der Verlauf konnte nicht geladen werden."}
         </p>
-      ) : !history || chartData.length === 0 ? (
-        <p className="text-muted-foreground text-sm">
-          Keine Werte für diesen Posten gefunden.
-        </p>
-      ) : (
-        <>
-          <p className="text-muted-foreground text-sm">
-            {describe(history, modifier)}
-          </p>
+      </div>
+      <div
+        className={`flex h-[316px] items-center justify-center py-2 ${isUpdating ? "opacity-50" : ""}`}
+      >
+        {history && chartData.length > 0 ? (
           <HistoryChart
             chartData={chartData}
             tooltipLabel={item.label ?? `Item ${item.id}`}
             unit={history.unit}
           />
-        </>
-      )}
-    </div>
+        ) : !isUpdating && history ? (
+          <p className="text-muted-foreground px-4 text-sm">
+            Keine Werte für diesen Posten gefunden.
+          </p>
+        ) : null}
+      </div>
+    </section>
   );
-};
+}
 
 function describe(history: History, modifier: ChartModifier | null): string {
   const omitted = history.omittedYears.join(", ");
@@ -73,7 +80,7 @@ function describe(history: History, modifier: ChartModifier | null): string {
       (omitted ? ` Ohne ${omitted}: keine Vergleichswerte vorhanden.` : "")
     );
   }
-  return "Ausgaben pro Jahr, nicht inflationsbereinigt.";
+  return "Geplante Beträge in Preisen des jeweiligen Jahres.";
 }
 
 export default function ComponentAsPage() {

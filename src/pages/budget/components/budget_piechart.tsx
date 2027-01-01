@@ -11,9 +11,9 @@ import {
   Sector,
   type PieSectorShapeProps,
 } from "recharts";
+import { ChevronRight } from "lucide-react";
 
 import { ChartContainer, type ChartConfig } from "../../../components/ui/chart";
-import { Button } from "../../../components/ui/button";
 import { api } from "~/utils/api";
 import type { ItemWithValue } from "~/server/api/routers/items";
 
@@ -28,8 +28,7 @@ const SPECIAL_FUNDS_ITEM_ID = 1;
 /** Smallest share whose percentage still fits into its pie slice. */
 const MIN_LABELED_SHARE = 0.05;
 
-/** Key and color of the amount that is booked directly on the parent item. */
-const REMAINDER_KEY = "remainder";
+/** Color of the amount that is booked directly on the parent item. */
 const REMAINDER_COLOR = "#94a3b8";
 
 type BudgetEntry = {
@@ -37,9 +36,16 @@ type BudgetEntry = {
   /** Undefined for the remainder, which has no page of its own. */
   path?: string;
   label: string;
-  description: string;
   value: number;
   fill: string;
+};
+
+/** An item whose parts are shown as one circle and one part of the list. */
+type BudgetGroup = {
+  itemId: number;
+  label: string;
+  total: number;
+  entries: BudgetEntry[];
 };
 
 const EMPTY_ITEM_VALUES: ItemWithValue[] = [];
@@ -66,44 +72,47 @@ const pieColors = [
 ];
 
 type PieSliceProps = PieSectorShapeProps & {
-  selectedKey?: string;
+  highlightedKey: string | null;
 };
 
 const renderPieSlice = (props: PieSliceProps) => {
-  const isSelected = props.payload?.key === props.selectedKey;
+  const isHighlighted = props.payload?.key === props.highlightedKey;
   const outerRadius = Number(props.outerRadius ?? 0);
 
   return (
     <Sector
       {...props}
-      outerRadius={isSelected ? outerRadius * 1.06 : outerRadius}
+      outerRadius={isHighlighted ? outerRadius * 1.06 : outerRadius}
     />
   );
 };
 
 /** The parts of an item in a year, largest first, and their total. */
-function useBudgetEntries(itemId: number, date: Date | null | undefined) {
+function useBudgetEntries(
+  itemId: number,
+  date: Date | null | undefined,
+  { enabled = true, firstColor = 0 } = {},
+) {
   const input = { item: itemId, date: date ?? new Date(0) };
-  const childrenQuery = api.items.childrenWithValues.useQuery(input, {
-    enabled: Boolean(date),
-  });
-  const totalQuery = api.values.byItemAtDate.useQuery(input, {
-    enabled: Boolean(date),
-  });
+  const options = { enabled: enabled && Boolean(date) };
+  const childrenQuery = api.items.childrenWithValues.useQuery(input, options);
+  const totalQuery = api.values.byItemAtDate.useQuery(input, options);
 
   const children = childrenQuery.data ?? EMPTY_ITEM_VALUES;
   const total = totalQuery.data;
   const entries = React.useMemo(
-    () => buildEntries(children, total),
-    [children, total],
+    () => buildEntries(itemId, children, total, firstColor),
+    [itemId, children, total, firstColor],
   );
 
   return { entries, total };
 }
 
 function buildEntries(
+  itemId: number,
   items: ItemWithValue[],
   total: number | undefined,
+  firstColor: number,
 ): BudgetEntry[] {
   const children = items
     .filter((entry) => entry.value !== 0)
@@ -112,9 +121,8 @@ function buildEntries(
       key: entry.path,
       path: entry.path,
       label: entry.label.trim(),
-      description: entry.description,
       value: entry.value,
-      fill: pieColors[index % pieColors.length]!,
+      fill: pieColors[(firstColor + index) % pieColors.length]!,
     }));
 
   if (children.length === 0 || total === undefined) {
@@ -131,10 +139,8 @@ function buildEntries(
     : [
         ...children,
         {
-          key: REMAINDER_KEY,
+          key: `remainder-${itemId}`,
           label: "Nicht weiter aufgeschlüsselt",
-          description:
-            "Ausgaben, die keinem der anderen Unterposten zugeordnet sind.",
           value: remainder,
           fill: REMAINDER_COLOR,
         },
@@ -148,15 +154,14 @@ export function BudgetPieChart({ itemId }: { itemId: number }) {
   const parsedRootId =
     typeof rootId === "string" ? parseInt(rootId, 10) : itemId;
   const rootItemId = !isNaN(parsedRootId) ? parsedRootId : itemId;
+  const hasRoot = rootItemId !== itemId;
 
   const itemQuery = api.items.byId.useQuery({ id: itemId });
   const rootItemQuery = api.items.byId.useQuery(
     { id: rootItemId },
-    { enabled: rootItemId !== itemId },
+    { enabled: hasRoot },
   );
-
   const itemLabel = itemQuery.data?.label ?? `Item ${itemId}`;
-  const rootLabel = rootItemQuery.data?.label ?? itemLabel;
 
   // Use the newest year with data, not today's: the budget for the current
   // year may not have been imported yet.
@@ -166,8 +171,28 @@ export function BudgetPieChart({ itemId }: { itemId: number }) {
   const { entries, total } = useBudgetEntries(itemId, budgetDate);
   const rootTotalQuery = api.values.byItemAtDate.useQuery(
     { item: rootItemId, date: budgetDate ?? new Date(0) },
-    { enabled: Boolean(budgetDate) },
+    { enabled: hasRoot && Boolean(budgetDate) },
   );
+
+  const showsFunds = itemId === BUDGET_ITEM_ID;
+  const funds = useBudgetEntries(SPECIAL_FUNDS_ITEM_ID, budgetDate, {
+    enabled: showsFunds,
+    // Both circles share one list, so no color should appear twice.
+    firstColor: entries.length,
+  });
+
+  const groups: BudgetGroup[] = [];
+  if (total !== undefined && entries.length > 0) {
+    groups.push({ itemId, label: itemLabel, total, entries });
+  }
+  if (showsFunds && funds.total !== undefined && funds.entries.length > 0) {
+    groups.push({
+      itemId: SPECIAL_FUNDS_ITEM_ID,
+      label: "Sondervermögen",
+      total: funds.total,
+      entries: funds.entries,
+    });
+  }
 
   return (
     <div>
@@ -186,162 +211,123 @@ export function BudgetPieChart({ itemId }: { itemId: number }) {
         {budgetDate ? (
           <div className="text-muted-foreground text-sm">
             Geplante Ausgaben {budgetDate.getUTCFullYear()}
+            {hasRoot && total !== undefined && rootTotalQuery.data
+              ? ` · ${formatShare(total, rootTotalQuery.data)} von „${rootItemQuery.data?.label.trim() ?? ""}“`
+              : ""}
           </div>
         ) : null}
+        {itemQuery.data?.description ? (
+          <p className="mx-auto mt-4 max-w-2xl text-sm text-balance">
+            {itemQuery.data.description}
+          </p>
+        ) : null}
       </div>
-      {itemId === BUDGET_ITEM_ID ? (
-        <BudgetWithSpecialFunds
-          label={itemLabel}
-          entries={entries}
-          total={total}
-          date={budgetDate}
-        />
-      ) : entries.length > 0 ? (
-        <SingleBudget
-          // Start with the largest entry again when the item changes.
+      {groups.length > 0 && (!showsFunds || funds.total !== undefined) ? (
+        <BudgetGroups
+          // Forget the highlighted entry when the item changes.
           key={itemId}
-          entries={entries}
-          total={total}
-          rootItemId={rootItemId}
-          rootShare={
-            rootItemId !== itemId
-              ? { label: rootLabel, total: rootTotalQuery.data }
-              : undefined
-          }
+          groups={groups}
+          rootItemId={hasRoot ? rootItemId : undefined}
         />
       ) : null}
     </div>
   );
 }
 
-function SingleBudget({
-  entries,
-  total,
-  rootItemId,
-  rootShare,
-}: {
-  entries: BudgetEntry[];
-  total: number | undefined;
-  rootItemId: number;
-  rootShare?: RootShare;
-}) {
-  const [selectedKey, setSelectedKey] = React.useState<string>();
-  const selected = findSelected(entries, selectedKey);
-
-  return (
-    <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-[minmax(0,400px)_minmax(0,1fr)] md:items-center">
-      <div className="mx-auto w-full max-w-[400px]">
-        <BudgetPie
-          entries={entries}
-          selectedKey={selected}
-          onSelect={setSelectedKey}
-        />
-      </div>
-      <BudgetEntryList
-        entries={entries}
-        total={total}
-        selectedKey={selected}
-        onSelect={setSelectedKey}
-        rootItemId={rootItemId}
-        rootShare={rootShare}
-      />
-    </div>
-  );
-}
-
 /**
- * The regular budget and the special funds as two circles whose areas have the
- * same scale, each with its own list.
+ * One circle per group and a single list of all entries. Pointing at an entry
+ * highlights it in both, a click opens its page.
  */
-function BudgetWithSpecialFunds({
-  label,
-  entries,
-  total,
-  date,
+function BudgetGroups({
+  groups,
+  rootItemId,
 }: {
-  label: string;
-  entries: BudgetEntry[];
-  total: number | undefined;
-  date: Date | null | undefined;
+  groups: BudgetGroup[];
+  /** The item whose share is shown on the next page, by default the group. */
+  rootItemId?: number;
 }) {
-  const [selectedKey, setSelectedKey] = React.useState<string>();
-  const [selectedFundKey, setSelectedFundKey] = React.useState<string>();
-  const funds = useBudgetEntries(SPECIAL_FUNDS_ITEM_ID, date);
+  const router = useRouter();
+  const [highlightedKey, setHighlightedKey] = React.useState<string | null>(
+    null,
+  );
+  const hasSeveral = groups.length > 1;
+  const largestTotal = Math.max(...groups.map((group) => group.total));
 
-  if (!total || funds.total === undefined) {
-    return null;
-  }
-
-  const circles = [
-    {
-      itemId: BUDGET_ITEM_ID,
-      label,
-      entries,
-      total,
-      selectedKey: findSelected(entries, selectedKey),
-      onSelect: setSelectedKey,
-    },
-    {
-      itemId: SPECIAL_FUNDS_ITEM_ID,
-      label: "Sondervermögen",
-      entries: funds.entries,
-      total: funds.total,
-      selectedKey: findSelected(funds.entries, selectedFundKey),
-      onSelect: setSelectedFundKey,
-    },
-  ].filter((circle) => circle.total > 0);
+  const getHref = (group: BudgetGroup, path: string) =>
+    `/item/${path}?rootId=${rootItemId ?? group.itemId}`;
 
   return (
-    <div className="grid gap-10">
-      <div className="mx-auto flex w-full max-w-[640px] items-end gap-6">
-        {circles.map((circle) => (
-          // The area shows the amount, so the width grows with its square root.
-          <div
-            key={circle.itemId}
-            className="min-w-0"
-            style={{ flex: `${Math.sqrt(circle.total / total)} 1 0%` }}
-          >
-            <BudgetPie
-              entries={circle.entries}
-              selectedKey={circle.selectedKey}
-              onSelect={circle.onSelect}
-            />
-            <div className="mt-2 text-center text-xs font-semibold whitespace-nowrap sm:text-sm">
-              {circle.label}
+    <div
+      className={`grid grid-cols-[minmax(0,1fr)] gap-8 md:items-center ${
+        hasSeveral
+          ? "md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]"
+          : "md:grid-cols-[minmax(0,400px)_minmax(0,1fr)]"
+      }`}
+    >
+      <div
+        className={`mx-auto w-full ${hasSeveral ? "max-w-[520px]" : "max-w-[400px]"}`}
+      >
+        <div className="flex items-end gap-6">
+          {groups.map((group) => (
+            // The area shows the amount, so the width grows with its square root.
+            <div
+              key={group.itemId}
+              className="min-w-0"
+              style={{ flex: `${Math.sqrt(group.total / largestTotal)} 1 0%` }}
+            >
+              <BudgetPie
+                entries={group.entries}
+                highlightedKey={highlightedKey}
+                onHighlight={setHighlightedKey}
+                onOpen={(path) => void router.push(getHref(group, path))}
+              />
+              {hasSeveral ? (
+                <div className="mt-2 text-center text-xs font-semibold whitespace-nowrap sm:text-sm">
+                  {group.label}
+                </div>
+              ) : null}
             </div>
-          </div>
-        ))}
+          ))}
+        </div>
+        {hasSeveral ? (
+          <p className="text-muted-foreground mt-4 text-center text-xs text-balance">
+            Die Flächen der Kreise zeigen die Beträge im gleichen Maßstab. Nicht
+            enthalten sind zum Beispiel die Beiträge an die EU:{" "}
+            <Link href="/item/02" className="underline underline-offset-2">
+              Weitere Nebenpläne
+            </Link>
+          </p>
+        ) : null}
       </div>
-      <div className="text-muted-foreground -mt-4 grid gap-1 text-center text-sm">
-        <p>
-          Die Flächen der Kreise zeigen die Beträge im gleichen Maßstab.
-          Sondervermögen sind eigene Töpfe neben dem Haushalt.
-        </p>
-        <p>
-          Nicht enthalten sind zum Beispiel die Beiträge an die EU:{" "}
-          <Link href="/item/02" className="underline underline-offset-2">
-            Weitere Nebenpläne
-          </Link>
-        </p>
-      </div>
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-10 md:grid-cols-2 md:items-start">
-        {circles.map((circle) => (
-          <section key={circle.itemId}>
-            <div className="flex items-baseline justify-between gap-3 border-b px-3 pb-2">
-              <h3 className="font-serif text-2xl font-semibold">
-                {circle.label}
-              </h3>
-              <span className="tabular-nums">
-                {CurrencyUtils.formatBudgetValue(circle.total)}
-              </span>
-            </div>
-            <BudgetEntryList
-              entries={circle.entries}
-              total={circle.total}
-              selectedKey={circle.selectedKey}
-              onSelect={circle.onSelect}
-              rootItemId={circle.itemId}
-            />
+
+      <div className="text-sm" onMouseLeave={() => setHighlightedKey(null)}>
+        {groups.map((group, index) => (
+          <section key={group.itemId} className={index > 0 ? "mt-6" : ""}>
+            {hasSeveral ? (
+              <div className="border-foreground flex items-baseline gap-2 border-b px-3 pb-1.5 font-semibold sm:gap-3">
+                <h3 className="min-w-0 flex-1 font-serif text-lg">
+                  {group.label}
+                </h3>
+                <span className="tabular-nums">
+                  {CurrencyUtils.formatBudgetValue(group.total)}
+                </span>
+                {/* Keeps the amounts in line with those of the rows. */}
+                <span aria-hidden className="hidden w-14 sm:block" />
+                <span aria-hidden className="w-4" />
+              </div>
+            ) : null}
+            <ul className="divide-y">
+              {group.entries.map((entry) => (
+                <BudgetRow
+                  key={entry.key}
+                  entry={entry}
+                  total={group.total}
+                  href={entry.path ? getHref(group, entry.path) : undefined}
+                  isHighlighted={entry.key === highlightedKey}
+                  onHighlight={setHighlightedKey}
+                />
+              ))}
+            </ul>
           </section>
         ))}
       </div>
@@ -349,13 +335,80 @@ function BudgetWithSpecialFunds({
   );
 }
 
-type SelectionProps = {
-  entries: BudgetEntry[];
-  selectedKey: string | undefined;
-  onSelect: (key: string) => void;
+type HighlightProps = {
+  onHighlight: (key: string | null) => void;
 };
 
-function BudgetPie({ entries, selectedKey, onSelect }: SelectionProps) {
+function BudgetRow({
+  entry,
+  total,
+  href,
+  isHighlighted,
+  onHighlight,
+}: HighlightProps & {
+  entry: BudgetEntry;
+  total: number;
+  /** Undefined for entries without a page of their own. */
+  href?: string;
+  isHighlighted: boolean;
+}) {
+  const className = `flex items-center gap-2 px-3 py-2 sm:gap-3 ${isHighlighted ? "bg-muted" : ""}`;
+  const content = (
+    <>
+      <span
+        aria-hidden
+        className="size-3 shrink-0"
+        style={{ backgroundColor: entry.fill }}
+      />
+      <span lang="de" className="min-w-0 flex-1 break-words hyphens-auto">
+        {entry.label}
+      </span>
+      {/* Stacked on phones to leave room for long names. */}
+      <span className="flex shrink-0 flex-col text-right tabular-nums sm:flex-row sm:gap-3">
+        <span>{CurrencyUtils.formatBudgetValue(entry.value)}</span>
+        <span className="text-muted-foreground sm:w-14">
+          {formatShare(entry.value, total)}
+        </span>
+      </span>
+      {href ? (
+        <ChevronRight
+          aria-hidden
+          className="text-muted-foreground size-4 shrink-0"
+        />
+      ) : (
+        <span aria-hidden className="w-4 shrink-0" />
+      )}
+    </>
+  );
+
+  return (
+    <li onMouseEnter={() => onHighlight(entry.key)}>
+      {href ? (
+        <Link
+          href={href}
+          className={className}
+          onFocus={() => onHighlight(entry.key)}
+          onBlur={() => onHighlight(null)}
+        >
+          {content}
+        </Link>
+      ) : (
+        <div className={className}>{content}</div>
+      )}
+    </li>
+  );
+}
+
+function BudgetPie({
+  entries,
+  highlightedKey,
+  onHighlight,
+  onOpen,
+}: HighlightProps & {
+  entries: BudgetEntry[];
+  highlightedKey: string | null;
+  onOpen: (path: string) => void;
+}) {
   // A pie cannot show negative amounts, so they only appear in the list.
   const slices = React.useMemo(() => {
     const positive = entries.filter((entry) => entry.value > 0);
@@ -383,23 +436,28 @@ function BudgetPie({ entries, selectedKey, onSelect }: SelectionProps) {
           endAngle={-270}
           isAnimationActive={false}
           shape={(props: PieSectorShapeProps) =>
-            renderPieSlice({ ...props, selectedKey })
+            renderPieSlice({ ...props, highlightedKey })
           }
+          onMouseEnter={(_, index) => onHighlight(slices[index]?.key ?? null)}
+          onMouseLeave={() => onHighlight(null)}
+          onClick={(_, index) => {
+            const path = slices[index]?.path;
+            if (path) onOpen(path);
+          }}
         >
           {slices.map((entry) => {
-            const isSelected = entry.key === selectedKey;
+            const isHighlighted = entry.key === highlightedKey;
 
             return (
               <Cell
                 key={entry.key}
                 fill={entry.fill}
-                stroke={isSelected ? "var(--foreground)" : undefined}
-                strokeWidth={isSelected ? 2 : 0}
+                stroke={isHighlighted ? "var(--foreground)" : undefined}
+                strokeWidth={isHighlighted ? 2 : 0}
                 style={{
-                  cursor: "pointer",
-                  opacity: isSelected ? 1 : 0.75,
+                  cursor: entry.path ? "pointer" : undefined,
+                  opacity: isHighlighted ? 1 : 0.75,
                 }}
-                onClick={() => onSelect(entry.key)}
               />
             );
           })}
@@ -416,97 +474,7 @@ function BudgetPie({ entries, selectedKey, onSelect }: SelectionProps) {
   );
 }
 
-type RootShare = { label: string; total: number | undefined };
-
-function BudgetEntryList({
-  entries,
-  total,
-  selectedKey,
-  onSelect,
-  rootItemId,
-  rootShare,
-}: SelectionProps & {
-  total: number | undefined;
-  rootItemId: number;
-  /** Also shows the share of this larger item for the selected entry. */
-  rootShare?: RootShare;
-}) {
-  const router = useRouter();
-
-  const drillDown = (nextParentPath: string) => {
-    void router.push({
-      pathname: `/item/${nextParentPath}`,
-      query: { rootId: rootItemId },
-    });
-  };
-
-  return (
-    <ul className="divide-y text-sm">
-      {entries.map((entry) => {
-        const isSelected = entry.key === selectedKey;
-
-        return (
-          <li key={entry.key} className={isSelected ? "bg-muted/50" : ""}>
-            <button
-              type="button"
-              aria-expanded={isSelected}
-              className="hover:bg-muted/50 flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left sm:gap-3"
-              onClick={() => onSelect(entry.key)}
-            >
-              <span
-                aria-hidden
-                className="size-3 shrink-0"
-                style={{ backgroundColor: entry.fill }}
-              />
-              <span
-                lang="de"
-                className={`min-w-0 flex-1 break-words hyphens-auto ${isSelected ? "font-semibold" : ""}`}
-              >
-                {entry.label}
-              </span>
-              <span className="shrink-0 tabular-nums">
-                {CurrencyUtils.formatBudgetValue(entry.value)}
-              </span>
-              <span className="text-muted-foreground w-12 shrink-0 text-right sm:w-14 tabular-nums">
-                {formatShare(entry.value, total)}
-              </span>
-            </button>
-            {isSelected ? (
-              <div className="grid gap-2 pr-3 pb-3 pl-9">
-                <div>{entry.description}</div>
-                {rootShare ? (
-                  <div className="text-muted-foreground">
-                    {formatShare(entry.value, rootShare.total)} von „
-                    {rootShare.label.trim()}“
-                  </div>
-                ) : null}
-                {entry.path ? (
-                  <Button
-                    type="button"
-                    className="w-fit"
-                    onClick={() => drillDown(entry.path!)}
-                  >
-                    Tiefer anzeigen
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-/** The chosen entry, or the largest one if nothing valid is chosen. */
-function findSelected(
-  entries: BudgetEntry[],
-  key: string | undefined,
-): string | undefined {
-  return (entries.find((entry) => entry.key === key) ?? entries[0])?.key;
-}
-
-function formatShare(value: number, total: number | undefined): string {
+function formatShare(value: number, total: number): string {
   return total ? CurrencyUtils.formatPercent((value / total) * 100) : "–";
 }
 

@@ -1,6 +1,5 @@
 import * as React from "react";
-import { X } from "lucide-react";
-import { Button } from "~/components/ui/button";
+import { Check, ChevronDown } from "lucide-react";
 import {
   Command,
   CommandDialog,
@@ -13,7 +12,7 @@ import {
 import { useState } from "~/hooks/useState";
 import { api } from "~/utils/api";
 
-/** Lets the user adjust the history chart for inflation or compare it. */
+/** Chips that choose how the history chart shows its amounts, one at a time. */
 export function ChartModifiers() {
   const modifier = useState((state) => state.modifier);
   const setModifier = useState((state) => state.setModifier);
@@ -22,39 +21,32 @@ export function ChartModifiers() {
 
   const searchQuery = api.items.search.useQuery({ query }, { enabled: open });
 
-  const isInflation = modifier?.type === "inflation";
   const comparedItem = modifier?.type === "relative" ? modifier.item : null;
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Button
-        variant={isInflation ? "default" : "outline"}
-        aria-pressed={isInflation}
-        onClick={() => setModifier(isInflation ? null : { type: "inflation" })}
+    <div
+      role="group"
+      aria-label="Darstellung der Beträge"
+      className="flex flex-wrap gap-2"
+    >
+      <Chip isActive={modifier === null} onClick={() => setModifier(null)}>
+        Ohne Anpassung
+      </Chip>
+      <Chip
+        isActive={modifier?.type === "inflation"}
+        onClick={() => setModifier({ type: "inflation" })}
       >
         Inflationsbereinigt
-      </Button>
-      <Button
-        variant={comparedItem ? "default" : "outline"}
-        className="max-w-full"
+      </Chip>
+      <Chip
+        isActive={comparedItem !== null}
+        opensDialog
         onClick={() => setOpen(true)}
       >
-        <span className="truncate">
-          {comparedItem
-            ? `Im Verhältnis zu: ${comparedItem.label}`
-            : "Mit Posten vergleichen"}
-        </span>
-      </Button>
-      {comparedItem ? (
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Vergleich entfernen"
-          onClick={() => setModifier(null)}
-        >
-          <X />
-        </Button>
-      ) : null}
+        {comparedItem
+          ? `Im Verhältnis zu: ${comparedItem.label}`
+          : "Im Verhältnis zu …"}
+      </Chip>
       <CommandDialog open={open} onOpenChange={setOpen}>
         <Command shouldFilter={false}>
           <CommandInput
@@ -98,6 +90,39 @@ export function ChartModifiers() {
         </Command>
       </CommandDialog>
     </div>
+  );
+}
+
+function Chip({
+  isActive,
+  opensDialog = false,
+  onClick,
+  children,
+}: {
+  isActive: boolean;
+  /** Shows an arrow, because a click asks for more first. */
+  opensDialog?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={isActive}
+      aria-haspopup={opensDialog ? "dialog" : undefined}
+      onClick={onClick}
+      className={`focus-visible:ring-ring inline-flex h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
+        isActive
+          ? "border-primary bg-primary text-primary-foreground"
+          : "border-muted-foreground/50 bg-background hover:border-foreground hover:bg-muted"
+      }`}
+    >
+      {isActive ? <Check aria-hidden className="size-4 shrink-0" /> : null}
+      <span className="truncate">{children}</span>
+      {opensDialog ? (
+        <ChevronDown aria-hidden className="size-4 shrink-0" />
+      ) : null}
+    </button>
   );
 }
 

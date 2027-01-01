@@ -78,6 +78,7 @@ export const itemsRouter = createTRPCRouter({
         select: {
           id: true,
           label: true,
+          description: true,
           parent: true,
           path: true,
         },
@@ -91,6 +92,7 @@ export const itemsRouter = createTRPCRouter({
         id: Number(row.id),
         path: row.path,
         label: row.label ?? `Item ${input.id}`,
+        description: row.description,
         parent: row.parent ? Number(row.parent) : null,
       };
     }),

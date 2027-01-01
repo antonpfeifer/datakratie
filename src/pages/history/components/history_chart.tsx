@@ -28,7 +28,7 @@ export const HistoryChart = ({
     },
     value: {
       label: tooltipLabel,
-      color: "var(--chart-1)",
+      color: "var(--foreground)",
     },
   } satisfies ChartConfig;
 
@@ -42,7 +42,7 @@ export const HistoryChart = ({
         data={chartData}
         margin={{
           top: 24,
-          left: 24,
+          left: 0,
           right: 32,
           bottom: 8,
         }}
