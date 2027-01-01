@@ -194,32 +194,31 @@ export function BudgetPieChart({ itemId }: { itemId: number }) {
     });
   }
 
+  const year = budgetDate?.getUTCFullYear();
+  const caption =
+    hasRoot && total !== undefined && rootTotalQuery.data
+      ? `Geplante Ausgaben ${year} · ${formatShare(total, rootTotalQuery.data)} von „${rootItemQuery.data?.label.trim() ?? ""}“`
+      : `Geplante Ausgaben ${year}`;
+
   return (
     <div>
-      <div className="pt-15 pb-15 text-center">
+      <div className="pt-15 pb-10 text-center">
         <h2
           lang="de"
           className="font-serif text-4xl leading-none font-semibold tracking-tight break-words hyphens-auto md:text-5xl"
         >
           {itemLabel}
         </h2>
-        <div className="text-muted-foreground mt-2 text-lg">
-          {total === undefined
-            ? "Lade..."
-            : CurrencyUtils.formatBudgetValue(total)}
-        </div>
-        {budgetDate ? (
-          <div className="text-muted-foreground text-sm">
-            Geplante Ausgaben {budgetDate.getUTCFullYear()}
-            {hasRoot && total !== undefined && rootTotalQuery.data
-              ? ` · ${formatShare(total, rootTotalQuery.data)} von „${rootItemQuery.data?.label.trim() ?? ""}“`
-              : ""}
-          </div>
-        ) : null}
-        {itemQuery.data?.description ? (
-          <p className="mx-auto mt-4 max-w-2xl text-sm text-balance">
-            {itemQuery.data.description}
-          </p>
+        {/* Items without parts have no circle that could show their amount. */}
+        {total === undefined ? (
+          <div className="text-muted-foreground mt-2 text-lg">Lade...</div>
+        ) : entries.length === 0 ? (
+          <>
+            <div className="mt-2 text-lg font-semibold tabular-nums">
+              {CurrencyUtils.formatBudgetValue(total)}
+            </div>
+            <div className="text-muted-foreground text-sm">{caption}</div>
+          </>
         ) : null}
       </div>
       {groups.length > 0 && (!showsFunds || funds.total !== undefined) ? (
@@ -227,6 +226,7 @@ export function BudgetPieChart({ itemId }: { itemId: number }) {
           // Forget the highlighted entry when the item changes.
           key={itemId}
           groups={groups}
+          caption={caption}
           rootItemId={hasRoot ? rootItemId : undefined}
         />
       ) : null}
@@ -240,9 +240,12 @@ export function BudgetPieChart({ itemId }: { itemId: number }) {
  */
 function BudgetGroups({
   groups,
+  caption,
   rootItemId,
 }: {
   groups: BudgetGroup[];
+  /** Says what the amounts are. */
+  caption: string;
   /** The item whose share is shown on the next page, by default the group. */
   rootItemId?: number;
 }) {
@@ -275,29 +278,35 @@ function BudgetGroups({
               className="min-w-0"
               style={{ flex: `${Math.sqrt(group.total / largestTotal)} 1 0%` }}
             >
+              <div className="mb-1 text-center whitespace-nowrap">
+                {hasSeveral ? (
+                  <div className="text-xs sm:text-sm">{group.label}</div>
+                ) : null}
+                <div className="text-sm font-semibold tabular-nums sm:text-lg">
+                  {CurrencyUtils.formatBudgetValue(group.total)}
+                </div>
+              </div>
               <BudgetPie
                 entries={group.entries}
                 highlightedKey={highlightedKey}
                 onHighlight={setHighlightedKey}
                 onOpen={(path) => void router.push(getHref(group, path))}
               />
-              {hasSeveral ? (
-                <div className="mt-2 text-center text-xs font-semibold whitespace-nowrap sm:text-sm">
-                  {group.label}
-                </div>
-              ) : null}
             </div>
           ))}
         </div>
-        {hasSeveral ? (
-          <p className="text-muted-foreground mt-4 text-center text-xs text-balance">
-            Die Flächen der Kreise zeigen die Beträge im gleichen Maßstab. Nicht
-            enthalten sind zum Beispiel die Beiträge an die EU:{" "}
-            <Link href="/item/02" className="underline underline-offset-2">
-              Weitere Nebenpläne
-            </Link>
-          </p>
-        ) : null}
+        <p className="text-muted-foreground mt-2 text-center text-xs text-balance">
+          {caption}
+          {hasSeveral ? (
+            <>
+              . Die Flächen der Kreise zeigen die Beträge im gleichen Maßstab.
+              Nicht enthalten sind zum Beispiel die Beiträge an die EU:{" "}
+              <Link href="/item/02" className="underline underline-offset-2">
+                Weitere Nebenpläne
+              </Link>
+            </>
+          ) : null}
+        </p>
       </div>
 
       <div className="text-sm" onMouseLeave={() => setHighlightedKey(null)}>
