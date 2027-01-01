@@ -7,8 +7,7 @@ export const CPI_ITEM_ID = 14050105;
  * Matches spending rows of "values" v and leaves out revenue.
  *
  * Title ids end in the official five-digit title number, whose first digit is
- * 0-3 for revenue and 4-9 for spending. `is_expense` says the same, except for
- * 2023, where the import marked every row as revenue.
+ * 0-3 for revenue and 4-9 for spending.
  */
 export const isSpending = Prisma.sql`v.title % 100000 >= 40000`;
 
