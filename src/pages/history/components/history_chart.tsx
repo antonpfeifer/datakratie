@@ -11,17 +11,24 @@ import CurrencyUtils from "~/lib/currency_utils";
 export const HistoryChart = ({
   chartData,
   tooltipLabel,
+  unit,
 }: React.ComponentProps<"div"> & {
   chartData: Array<object>;
   tooltipLabel: string;
+  unit: "euro" | "percent";
 }) => {
+  const formatValue = (value: number) =>
+    unit === "percent"
+      ? CurrencyUtils.formatPercent(value)
+      : CurrencyUtils.formatBudgetValue(value);
+
   const chartConfig = {
     views: {
       label: tooltipLabel,
     },
     value: {
       label: tooltipLabel,
-      color: "var(--chart-1)",
+      color: "var(--foreground)",
     },
   } satisfies ChartConfig;
 
@@ -35,7 +42,7 @@ export const HistoryChart = ({
         data={chartData}
         margin={{
           top: 24,
-          left: 24,
+          left: 0,
           right: 32,
           bottom: 8,
         }}
@@ -63,7 +70,7 @@ export const HistoryChart = ({
           tickFormatter={(value) => {
             const numValue = typeof value === "number" ? value : Number(value);
             if (isNaN(numValue)) return String(value);
-            return CurrencyUtils.formatBudgetValue(numValue);
+            return formatValue(numValue);
           }}
         />
         <ChartTooltip
@@ -82,7 +89,7 @@ export const HistoryChart = ({
                 const numValue =
                   typeof value === "number" ? value : Number(value);
                 if (isNaN(numValue)) return value;
-                return CurrencyUtils.formatBudgetValue(numValue);
+                return formatValue(numValue);
               }}
             />
           }

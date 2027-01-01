@@ -3,6 +3,7 @@ import { z } from "zod";
 import ItemUtils from "~/lib/item_utils";
 
 import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
+import { CPI_ITEM_ID, isSpending } from "~/server/budget";
 
 export type ItemWithValue = {
   path: string;
@@ -36,8 +37,10 @@ export const itemsRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const normalizedQuery = input.query.trim();
       const data = await ctx.db.items.findMany({
-        where:
-          normalizedQuery.length === 0
+        where: {
+          // The price index is stored as an item but is no budget item.
+          id: { not: CPI_ITEM_ID },
+          ...(normalizedQuery.length === 0
             ? { description: { not: null } }
             : {
                 OR: [
@@ -49,7 +52,8 @@ export const itemsRouter = createTRPCRouter({
                     },
                   },
                 ],
-              },
+              }),
+        },
         select: {
           id: true,
           description: true,
@@ -114,7 +118,7 @@ export const itemsRouter = createTRPCRouter({
                 FROM item_tree t
                 LEFT JOIN titles ti ON ti.item = t.node_id
                 LEFT JOIN "values" v ON v.title = ti.id
-                WHERE v.date = ${input.date}
+                WHERE v.date = ${input.date} AND ${isSpending}
                 GROUP BY t.direct_child_id
                 )
 
