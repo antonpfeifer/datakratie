@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/router";
 import {
   Cell,
+  LabelList,
   Pie,
   PieChart,
   Sector,
@@ -28,6 +29,12 @@ const BUDGET_ITEM_ID = 0;
 const SPECIAL_FUNDS_ITEM_ID = 1;
 const OTHER_PLANS_PATH = "02";
 
+/** Smallest share whose percentage still fits into its slice of the circle. */
+const MIN_LABELED_SHARE = 0.05;
+
+/** Smallest slice that is still visible in a tiny circle. */
+const MIN_VISIBLE_SLICE = 0.015;
+
 /** Color of the amount that is booked directly on the parent item. */
 const REMAINDER_COLOR = "#94a3b8";
 
@@ -40,8 +47,8 @@ type BudgetEntry = {
   fill: string;
 };
 
-/** The level above an item, of which the item is a share. */
-type Parent = { label: string; total: number; slice?: Slice };
+/** The item at the top level that everything on the page is a share of. */
+type Budget = { label: string; total: number };
 
 /** Where a part lies in the circle, as fractions of it, clockwise from the top. */
 type Slice = { start: number; size: number };
@@ -52,8 +59,9 @@ type BudgetGroup = {
   label: string;
   total: number;
   entries: BudgetEntry[];
-  /** Undefined for items at the top level. */
-  parent?: Parent;
+  budget: Budget;
+  /** Where the item lies in the circle of the budget, if known. */
+  slice?: Slice;
   /** A related item below the entries that the total does not include. */
   notIncluded?: { path: string; label: string; value: number };
 };
@@ -63,6 +71,8 @@ const BRANCH_CLASS = "border-foreground/15 ml-px border-l";
 
 /** Distance of the content from that line. */
 const STEP_CLASS = "pl-4 @xl:pl-7";
+
+const WHOLE_CIRCLE: Slice = { start: 0, size: 1 };
 
 const EMPTY_ITEM_VALUES: ItemWithValue[] = [];
 
@@ -81,7 +91,7 @@ const pieColors = [
   "#8669b8",
   "#aa66b0",
   "#c8648f",
-  "#8f6152",
+  "#a97c6d",
   "#c29163",
   "#7f936c",
   "#6d8ea8",
@@ -202,12 +212,25 @@ function getSlices(entries: BudgetEntry[]): Map<string, Slice> {
   return slices;
 }
 
+/** Where the slice of a slice lies in the whole circle. */
+function nestSlice(
+  outer: Slice | undefined,
+  inner: Slice | undefined,
+): Slice | undefined {
+  return outer && inner
+    ? {
+        start: outer.start + inner.start * outer.size,
+        size: inner.size * outer.size,
+      }
+    : undefined;
+}
+
 type Step = {
   path: string;
   label: string;
   /** Undefined while loading. */
   total?: number;
-  parent?: Parent;
+  slice?: Slice;
 };
 
 /**
@@ -298,39 +321,43 @@ function ItemBudget({ path }: { path: string }) {
     );
   }
 
-  const getParent = (index: number): Parent | undefined => {
-    const level = levels[index];
-    const levelAbove = levels[index - 1];
-    const totalAbove = totalsAbove[index - 1]?.data;
-    if (!level || !levelAbove || totalAbove === undefined) return undefined;
-
+  // Every level lies within the slice of the level above it.
+  const levelSlices: (Slice | undefined)[] = [WHOLE_CIRCLE];
+  for (let index = 1; index < levels.length; index++) {
     const entriesAbove = buildEntries(
-      ItemUtils.getId(levelAbove.path),
-      partsAbove[index - 1]?.data ?? [],
-      totalAbove,
+      ItemUtils.getId(levels[index - 1]!.path),
+      partsAbove[index - 1]?.data ?? EMPTY_ITEM_VALUES,
+      totalsAbove[index - 1]?.data,
       0,
     );
+    levelSlices.push(
+      nestSlice(
+        levelSlices[index - 1],
+        getSlices(entriesAbove).get(levels[index]!.path),
+      ),
+    );
+  }
 
-    return {
-      label: levelAbove.label.trim(),
-      total: totalAbove,
-      slice: getSlices(entriesAbove).get(level.path),
-    };
+  const label = levels.at(-1)?.label.trim() ?? `Item ${itemId}`;
+  const budget: Budget = {
+    label: levels[0]?.label.trim() ?? label,
+    total: levels.length > 1 ? (totalsAbove[0]?.data ?? 0) : total,
   };
   const stepsAbove = levels.slice(0, -1).map((level, index) => ({
     path: level.path,
     label: level.label.trim(),
     total: totalsAbove[index]?.data,
-    parent: getParent(index),
+    slice: levelSlices[index],
   }));
 
   const groups: BudgetGroup[] = [
     {
       itemId,
-      label: levels.at(-1)?.label.trim() ?? `Item ${itemId}`,
+      label,
       total,
       entries,
-      parent: getParent(levels.length - 1),
+      budget,
+      slice: levelSlices.at(-1),
       notIncluded:
         isBudget && otherPlansQuery.data
           ? {
@@ -348,6 +375,9 @@ function ItemBudget({ path }: { path: string }) {
       label: "Sondervermögen",
       total: funds.total,
       entries: funds.entries,
+      // No part of the regular budget, so its parts are shares of itself.
+      budget: { label: "Sondervermögen", total: funds.total },
+      slice: WHOLE_CIRCLE,
     });
   }
 
@@ -366,7 +396,7 @@ function ItemBudget({ path }: { path: string }) {
         />
       </div>
       <div className={isDimmed ? "opacity-50" : ""}>
-        <BudgetGroups groups={groups} stepsAbove={stepsAbove} />
+        <BudgetGroups groups={groups} budget={budget} stepsAbove={stepsAbove} />
       </div>
     </div>
   );
@@ -378,10 +408,12 @@ function ItemBudget({ path }: { path: string }) {
  */
 function BudgetGroups({
   groups,
+  budget,
   stepsAbove,
 }: {
   /** The current item, followed by the items shown next to it. */
   groups: BudgetGroup[];
+  budget: Budget;
   stepsAbove: Step[];
 }) {
   const [highlightedKey, setHighlightedKey] = React.useState<string | null>(
@@ -396,7 +428,7 @@ function BudgetGroups({
         onHighlight={setHighlightedKey}
       />
       <div className="text-sm" onMouseLeave={() => setHighlightedKey(null)}>
-        <Staircase steps={stepsAbove}>
+        <Staircase steps={stepsAbove} budget={budget}>
           {groups.map((group, index) => {
             const slices = getSlices(group.entries);
 
@@ -413,7 +445,7 @@ function BudgetGroups({
                         rowKey={entry.key}
                         label={entry.label}
                         value={entry.value}
-                        share={formatShare(entry.value, group.total)}
+                        parent={group}
                         fill={entry.fill}
                         slice={slices.get(entry.key)}
                         href={entry.path ? getHref(entry.path) : undefined}
@@ -448,9 +480,11 @@ function BudgetGroups({
 /** Links to the levels above, each one step further in, around the content. */
 function Staircase({
   steps,
+  budget,
   children,
 }: {
   steps: Step[];
+  budget: Budget;
   children: React.ReactNode;
 }) {
   const [step, ...stepsBelow] = steps;
@@ -469,16 +503,19 @@ function Staircase({
           </Link>
         </div>
         {step.total !== undefined ? (
-          <LevelAmounts
-            total={step.total}
-            parent={step.parent}
+          <AmountAndShare
+            value={step.total}
+            budget={budget}
+            slice={step.slice}
             // Phones only have room for the share.
             amountClassName="hidden @xl:inline"
           />
         ) : null}
       </div>
       <div className={`${BRANCH_CLASS} ${STEP_CLASS}`}>
-        <Staircase steps={stepsBelow}>{children}</Staircase>
+        <Staircase steps={stepsBelow} budget={budget}>
+          {children}
+        </Staircase>
       </div>
     </>
   );
@@ -508,9 +545,10 @@ function GroupHeading({
       >
         {group.label}
       </Heading>
-      <LevelAmounts
-        total={group.total}
-        parent={group.parent}
+      <AmountAndShare
+        value={group.total}
+        budget={group.budget}
+        slice={group.slice}
         amountClassName={`font-semibold ${isCurrent ? "text-base @xl:text-lg" : "text-base"}`}
       />
     </div>
@@ -518,64 +556,64 @@ function GroupHeading({
 }
 
 /**
- * The amount of a level of the staircase and its share of the level above, in
- * the same columns as the amounts and shares of the rows.
+ * An amount and its share of the whole budget. The columns line up across all
+ * levels and rows, and are stacked on phones to leave room for long names.
  */
-function LevelAmounts({
-  total,
-  parent,
+function AmountAndShare({
+  value,
+  budget,
+  slice,
   amountClassName,
 }: {
-  total: number;
-  parent?: Parent;
-  amountClassName: string;
+  value: number;
+  /** Undefined for amounts that are no part of the budget. */
+  budget?: Budget;
+  /** Where the amount lies in the circle of the budget. */
+  slice?: Slice;
+  amountClassName?: string;
 }) {
-  const share = parent ? formatShare(total, parent.total) : undefined;
+  const share = budget ? formatShare(value, budget.total) : undefined;
 
   return (
     <span
       className="ml-auto flex shrink-0 items-baseline gap-3"
-      title={parent ? `${share} von „${parent.label}“` : undefined}
+      title={budget ? `${share} von „${budget.label}“` : undefined}
     >
-      <AmountColumns
-        amount={
-          <span className={amountClassName}>
-            {CurrencyUtils.formatBudgetValue(total)}
-          </span>
-        }
-        detail={
-          parent ? (
-            <>
-              {share}
-              <span className="sr-only"> von {parent.label}</span>
-            </>
-          ) : undefined
-        }
-      />
-      <SlicePie slice={parent?.slice} />
+      <span className="flex shrink-0 flex-col text-right tabular-nums @xl:flex-row @xl:items-baseline @xl:gap-3">
+        <span className={amountClassName}>
+          {CurrencyUtils.formatBudgetValue(value)}
+        </span>
+        <span className="text-muted-foreground @xl:w-14">{share}</span>
+      </span>
+      <SlicePie slice={budget?.total ? slice : undefined} />
     </span>
   );
 }
 
 /**
- * A tiny copy of the circle that only shows one slice, at the same place. Takes
- * up the same space without a slice, so that the columns line up.
+ * A tiny circle that only shows one slice, at its place in the whole. Takes up
+ * the same space without a slice, so that the columns line up.
  */
 function SlicePie({
   slice,
   fill = "var(--muted-foreground)",
+  title,
 }: {
   slice?: Slice;
   fill?: string;
+  /** Says what the slice shows, if no text next to it does. */
+  title?: string;
 }) {
   if (!slice) return <span aria-hidden className="w-6 shrink-0" />;
 
   return (
     <svg
-      aria-hidden
+      role={title ? "img" : undefined}
+      aria-hidden={title ? undefined : true}
       viewBox="0 0 20 20"
-      className="size-6 shrink-0 -rotate-90 self-center"
+      className="-my-0.5 size-6 shrink-0 -rotate-90 self-center"
     >
+      {title ? <title>{title}</title> : null}
       <circle cx="10" cy="10" r="10" className="fill-foreground/10" />
       {/* The stroke covers the circle from its center to its edge. */}
       <circle
@@ -586,27 +624,10 @@ function SlicePie({
         stroke={fill}
         strokeWidth="10"
         pathLength="1"
-        strokeDasharray={`${slice.size} 1`}
+        strokeDasharray={`${Math.max(slice.size, MIN_VISIBLE_SLICE)} 1`}
         strokeDashoffset={-slice.start}
       />
     </svg>
-  );
-}
-
-/** An amount and its detail, stacked on phones to leave room for long names. */
-function AmountColumns({
-  amount,
-  detail,
-}: {
-  amount: React.ReactNode;
-  detail?: React.ReactNode;
-}) {
-  return (
-    <span className="flex shrink-0 flex-col text-right tabular-nums @xl:flex-row @xl:items-baseline @xl:gap-3">
-      {/* Not wrapped, so that a hidden amount takes up no line. */}
-      {amount}
-      <span className="text-muted-foreground @xl:w-14">{detail}</span>
-    </span>
   );
 }
 
@@ -676,7 +697,7 @@ function BudgetRow({
   label,
   note,
   value,
-  share,
+  parent,
   fill,
   slice,
   href,
@@ -687,10 +708,10 @@ function BudgetRow({
   label: string;
   note?: string;
   value: number;
-  share?: string;
-  /** Undefined for rows that are no part of the circle. */
+  /** The item above. Undefined for rows that are no part of it. */
+  parent?: BudgetGroup;
   fill?: string;
-  /** Undefined for rows without a slice in the circle. */
+  /** Where the row lies in the circle of the parent, if it has a slice. */
   slice?: Slice;
   /** Undefined for entries without a page of their own. */
   href?: string;
@@ -699,22 +720,29 @@ function BudgetRow({
   const className = `flex items-center gap-3 py-2.5 pr-2 transition-colors ${STEP_CLASS} ${isHighlighted ? "bg-foreground/5" : ""}`;
   const content = (
     <>
-      <span
-        aria-hidden
-        className={`size-3 shrink-0 rounded-xs ${fill ? "" : "border-foreground/30 border"}`}
-        style={{ backgroundColor: fill }}
-      />
+      {parent ? (
+        <SlicePie
+          slice={slice}
+          fill={fill}
+          title={`${formatShare(value, parent.total)} von „${parent.label}“`}
+        />
+      ) : (
+        <span
+          aria-hidden
+          className="border-foreground/30 -my-0.5 size-6 shrink-0 rounded-full border border-dashed"
+        />
+      )}
       <span lang="de" className="min-w-0 flex-1 break-words hyphens-auto">
         {label}
         {note ? (
           <span className="text-muted-foreground block text-xs">{note}</span>
         ) : null}
       </span>
-      <AmountColumns
-        amount={CurrencyUtils.formatBudgetValue(value)}
-        detail={share}
+      <AmountAndShare
+        value={value}
+        budget={parent?.budget}
+        slice={nestSlice(parent?.slice, slice)}
       />
-      <SlicePie slice={slice} fill={fill} />
     </>
   );
 
@@ -746,7 +774,18 @@ function BudgetPie({
   highlightedKey: string | null;
   onOpen: (path: string) => void;
 }) {
-  const slices = React.useMemo(() => getPieEntries(entries), [entries]);
+  const slices = React.useMemo(() => {
+    const sizes = getSlices(entries);
+
+    return getPieEntries(entries).map((entry) => {
+      const size = sizes.get(entry.key)?.size ?? 0;
+      return {
+        ...entry,
+        shareLabel:
+          size >= MIN_LABELED_SHARE ? `${Math.round(size * 100)} %` : "",
+      };
+    });
+  }, [entries]);
 
   return (
     <ChartContainer config={CHART_CONFIG} className="aspect-square w-full">
@@ -788,6 +827,13 @@ function BudgetPie({
               />
             );
           })}
+          <LabelList
+            dataKey="shareLabel"
+            className="fill-foreground"
+            stroke="none"
+            fontSize={12}
+            style={{ pointerEvents: "none" }}
+          />
         </Pie>
       </PieChart>
     </ChartContainer>
@@ -799,7 +845,13 @@ function getHref(path: string): string {
 }
 
 function formatShare(value: number, total: number): string {
-  return total ? CurrencyUtils.formatPercent((value / total) * 100) : "–";
+  if (!total) return "–";
+
+  const percent = (value / total) * 100;
+  // Would be rounded to zero.
+  return percent > 0 && percent < 0.05
+    ? "< 0,1 %"
+    : CurrencyUtils.formatPercent(percent);
 }
 
 export default function ComponentAsPage() {
