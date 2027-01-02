@@ -3,7 +3,6 @@ import { useRouter } from "next/router";
 import { api } from "~/utils/api";
 import { HistoryChartCard } from "~/pages/history/components/history_chart_card";
 import { BudgetPieChart } from "~/pages/budget/components/budget_piechart";
-import { BudgetItemBreadcrumb } from "../budget/components/budget_item_breadcrumb";
 import { GlobalSearch } from "~/components/global_search";
 
 import { Menubar } from "~/components/ui/menubar";
@@ -37,12 +36,11 @@ export default function ItemPage() {
     : null;
 
   return (
-    <main className="flex min-h-screen w-full items-start justify-center bg-slate-50 p-6">
-      <div className="flex w-full max-w-6xl flex-col gap-4">
+    <main className="flex min-h-screen w-full items-start justify-center bg-slate-50 px-6 pt-10 md:pt-16">
+      <div className="flex w-full max-w-3xl flex-col gap-4">
         {itemId !== undefined ? (
           <>
-            <BudgetItemBreadcrumb currentItemPath={itemPath} />
-            <BudgetPieChart itemId={itemId} />
+            <BudgetPieChart path={itemPath} />
             <HistoryChartCard item={item} />
           </>
         ) : (

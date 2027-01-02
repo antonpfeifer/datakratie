@@ -8,8 +8,8 @@ export default function BudgetPage() {
       <main className="flex min-h-screen w-full min-w-0 items-center justify-center bg-gradient-to-b from-[#2e026d] to-[#15162c] p-6">
         <div className="flex w-full max-w-6xl gap-4">
           <PageSidebarNav />
-          <SidebarInset>
-            <BudgetPieChart itemId={14} />
+          <SidebarInset className="p-6">
+            <BudgetPieChart path="00.14" />
           </SidebarInset>
         </div>
       </main>

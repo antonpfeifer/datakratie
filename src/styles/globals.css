@@ -79,6 +79,7 @@
 }
 
 @theme inline {
+  --font-serif: var(--font-source-serif), ui-serif, Georgia, serif;
   --font-sans: var(--font-sans);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);

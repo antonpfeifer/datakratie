@@ -27,7 +27,7 @@ export const itemsRouter = createTRPCRouter({
       return data
         .sort((a, b) => a.id - b.id)
         .map((row) => ({
-          path: row.path,
+          path: row.path ?? String(row.id),
           label: row.label ?? `Item ${row.id}`,
         }));
     }),
