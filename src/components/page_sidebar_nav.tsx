@@ -12,6 +12,7 @@ import {
 
 const navItems = [
   { href: "/budget", label: "Budget" },
+  { href: "/map", label: "Karte" },
   { href: "/history", label: "History" },
 ] as const;
 

@@ -4,6 +4,7 @@ import ItemUtils from "~/lib/item_utils";
 
 import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
 import { CPI_ITEM_ID, isSpending } from "~/server/budget";
+import { getBudgetTree } from "~/server/budget_tree";
 
 export type ItemWithValue = {
   path: string;
@@ -146,4 +147,14 @@ export const itemsRouter = createTRPCRouter({
         description: row.description ?? "",
       }));
     }),
+
+  /** The given items with everything below them and the spending in one year. */
+  tree: publicProcedure
+    .input(
+      z.object({
+        roots: z.array(z.number().int().nonnegative()).min(1).max(10),
+        date: z.date(),
+      }),
+    )
+    .query(({ ctx, input }) => getBudgetTree(ctx.db, input.roots, input.date)),
 });
