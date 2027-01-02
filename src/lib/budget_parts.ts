@@ -4,22 +4,22 @@
  */
 
 const PART_COLORS = [
-  "#ef4444",
-  "#f97316",
-  "#f59e0b",
-  "#84cc16",
-  "#22c55e",
-  "#14b8a6",
-  "#06b6d4",
-  "#3b82f6",
-  "#6366f1",
-  "#8b5cf6",
-  "#d946ef",
-  "#ec4899",
-  "#f43f5e",
-  "#a3e635",
-  "#2dd4bf",
-  "#38bdf8",
+  "#cf4f5d",
+  "#e07f4a",
+  "#e5ad47",
+  "#a5b552",
+  "#5fa873",
+  "#3f9f95",
+  "#45a0c0",
+  "#4f82c2",
+  "#6570bd",
+  "#8669b8",
+  "#aa66b0",
+  "#c8648f",
+  "#a97c6d",
+  "#c29163",
+  "#7f936c",
+  "#6d8ea8",
 ];
 
 /** Color of a part, by its position among the parts from largest to smallest. */
@@ -34,7 +34,7 @@ export const REMAINDER = {
   getKey: (itemId: number) => `remainder-${itemId}`,
 };
 
-/** Address of a part's page, which shows its share of the root item. */
-export function getPartHref(path: string, rootItemId: number): string {
-  return `/item/${path}?rootId=${rootItemId}`;
+/** Address of an item's page. */
+export function getItemHref(path: string): string {
+  return `/item/${path}`;
 }

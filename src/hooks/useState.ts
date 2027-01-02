@@ -5,7 +5,7 @@ export type ChartModifier =
   | { type: "relative"; item: { id: number; label: string } }
 
 export const useState = create<
-  ItemController & ModifierController & PartsController
+  ItemController & ModifierController & PartsController & YearController
 >((set) => ({
   item: null,
   modifier: null,
@@ -15,6 +15,8 @@ export const useState = create<
   setShowsParts: (showsParts) => set({ showsParts }),
   highlightedPart: null,
   setHighlightedPart: (highlightedPart) => set({ highlightedPart }),
+  year: null,
+  setYear: (year) => set({ year }),
 }))
 
 export type TitlesController = TitlesState & {addTitle: (title: Title) => void, removeTitle: (title: Title) => void}
@@ -37,6 +39,12 @@ export type PartsController = {
   /** Key of the part that is pointed at in the circle, the list or the chart. */
   highlightedPart: string | null
   setHighlightedPart: (key: string | null) => void
+}
+
+export type YearController = {
+  /** The year whose amounts are shown, or null for the newest one. */
+  year: number | null
+  setYear: (year: number) => void
 }
 
 export type ItemController = ItemState & {setItem: (item: Item | null) => void}

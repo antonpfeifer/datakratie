@@ -1,5 +1,5 @@
 import { type AppType } from "next/app";
-import { Geist } from "next/font/google";
+import { Geist, Source_Serif_4 } from "next/font/google";
 import { useRouter } from "next/router";
 import { useEffect, useState } from "react";
 import "../styles/globals.css";
@@ -10,6 +10,11 @@ import { api } from "~/utils/api";
 
 const geist = Geist({
   subsets: ["latin"],
+});
+
+const sourceSerif = Source_Serif_4({
+  subsets: ["latin"],
+  variable: "--font-source-serif",
 });
 
 const MyApp: AppType = ({ Component, pageProps }) => {
@@ -32,7 +37,13 @@ const MyApp: AppType = ({ Component, pageProps }) => {
   }, [router.events]);
 
   return (
-    <div className={geist.className}>
+    <div className={`${geist.className} ${sourceSerif.variable}`}>
+      {/* Menus and dialogs are rendered outside of this element. */}
+      <style jsx global>{`
+        body {
+          font-family: ${geist.style.fontFamily};
+        }
+      `}</style>
       <div
         className={`transform-gpu transition-all duration-300 ease-out ${
           isNavigating ? "translate-y-1" : "translate-y-0"

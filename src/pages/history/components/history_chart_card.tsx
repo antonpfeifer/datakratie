@@ -2,37 +2,36 @@ import * as React from "react";
 import { useRouter } from "next/router";
 import { keepPreviousData } from "@tanstack/react-query";
 import { Switch } from "~/components/ui/switch";
+import { useBudgetDate } from "~/hooks/useBudgetDate";
 import { useState, type Item } from "~/hooks/useState";
-import { getPartColor, getPartHref, REMAINDER } from "~/lib/budget_parts";
+import { getItemHref, getPartColor, REMAINDER } from "~/lib/budget_parts";
 import type { HistoryPart } from "~/server/api/routers/values";
+import type { YearValue } from "~/server/budget";
 import { api } from "~/utils/api";
 import { ChartModifiers } from "./chart_modifiers";
 import { HistoryChart, type ChartPart } from "./history_chart";
 
 type HistoryChartCardProps = {
   item: Item | null;
-  /**
-   * Lets the chart be split into the parts of the item. Their pages open with
-   * this item as root.
-   */
-  partsRootItemId?: number;
+  /** Lets the chart be split into the parts of the item. */
+  canShowParts?: boolean;
 };
 
 const NO_PARTS: ChartPart[] = [];
 
 export const HistoryChartCard = ({
   item,
-  partsRootItemId,
+  canShowParts,
 }: HistoryChartCardProps) =>
   // The key keeps the chart of one item from being shown for the next one.
   item ? (
-    <HistoryCard key={item.id} item={item} partsRootItemId={partsRootItemId} />
+    <HistoryCard key={item.id} item={item} canShowParts={canShowParts} />
   ) : null;
 
 /** The chart with the controls that change it, in one frame. */
 function HistoryCard({
   item,
-  partsRootItemId,
+  canShowParts,
 }: HistoryChartCardProps & { item: Item }) {
   const router = useRouter();
   const switchId = React.useId();
@@ -54,15 +53,21 @@ function HistoryCard({
     { placeholderData: keepPreviousData },
   );
 
-  const history = chartQuery.data;
-  const isUpdating = chartQuery.isLoading || chartQuery.isPlaceholderData;
+  // The chart shows all years. It only needs the chosen one for the colors,
+  // which the circle and the list give out by the amounts of that year.
+  const { dates, budgetDate, isPending: isDatePending } = useBudgetDate();
+  const newestDate = dates[0];
+
+  const history = isDatePending ? undefined : chartQuery.data;
+  const isUpdating =
+    isDatePending || chartQuery.isLoading || chartQuery.isPlaceholderData;
 
   const parts = React.useMemo(
     () =>
-      history && partsRootItemId !== undefined
-        ? buildParts(item.id, history.parts, partsRootItemId)
+      history && canShowParts
+        ? buildParts(item.id, history.parts, newestDate, budgetDate)
         : NO_PARTS,
-    [item.id, history, partsRootItemId],
+    [item.id, history, canShowParts, newestDate, budgetDate],
   );
 
   return (
@@ -116,29 +121,47 @@ function HistoryCard({
 }
 
 /**
- * The parts in the same order and colors as in the circle, with the amount that
- * is booked directly on the item last. Empty for items without parts.
+ * The parts from largest to smallest in the newest year, so that they keep their
+ * place when another year is chosen. The amount that is booked directly on the
+ * item comes last. Empty for items without parts.
  */
 function buildParts(
   itemId: number,
   history: HistoryPart[],
-  rootItemId: number,
+  newestDate: Date | undefined,
+  /** Year of the circle, whose colors the parts get. */
+  colorDate: Date | undefined,
 ): ChartPart[] {
   const used = history.filter(({ points }) =>
     points.some(({ value }) => value),
   );
-  const children = used.flatMap(({ path, label, points }) =>
-    path === null ? [] : [{ path, label, points }],
+  const children = used.flatMap(({ path, label, spending, points }) =>
+    path === null ? [] : [{ path, label, spending, points }],
   );
   if (children.length === 0) return [];
 
-  const parts: ChartPart[] = children.map(({ path, label, points }, index) => ({
-    key: path,
-    label: label?.trim() ?? path,
-    color: getPartColor(index),
-    href: getPartHref(path, rootItemId),
-    points,
-  }));
+  const getLargestFirst = (date: Date | undefined) => {
+    const getValue = ({ spending }: { spending: YearValue[] }) =>
+      spending.find((entry) => entry.date.getTime() === date?.getTime())
+        ?.value ?? 0;
+    return [...children].sort((a, b) => getValue(b) - getValue(a));
+  };
+  const colors = new Map(
+    getLargestFirst(colorDate).map(({ path }, index) => [
+      path,
+      getPartColor(index),
+    ]),
+  );
+
+  const parts: ChartPart[] = getLargestFirst(newestDate).map(
+    ({ path, label, points }) => ({
+      key: path,
+      label: label?.trim() ?? path,
+      color: colors.get(path)!,
+      href: getItemHref(path),
+      points,
+    }),
+  );
 
   const remainder = used.find(({ path }) => path === null);
   if (remainder) {

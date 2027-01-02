@@ -48,8 +48,6 @@ export type PartSpending = {
 /**
  * Yearly spending of an item split into its direct children, each including
  * everything below it. Together they add up to `getSpendingByYear`.
- *
- * Ordered by the spending in the item's newest year, largest first.
  */
 export async function getSpendingByPart(
   db: PrismaClient,
@@ -96,13 +94,7 @@ export async function getSpendingByPart(
     part.spending.push({ date: new Date(row.date), value: Number(row.value) });
   }
 
-  const newest = Math.max(...rows.map((row) => new Date(row.date).getTime()));
-  const getNewestValue = (part: PartSpending) =>
-    part.spending.find(({ date }) => date.getTime() === newest)?.value ?? 0;
-
-  return [...parts.values()].sort(
-    (a, b) => getNewestValue(b) - getNewestValue(a),
-  );
+  return [...parts.values()];
 }
 
 /** Consumer price index per year, oldest first. */

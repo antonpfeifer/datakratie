@@ -6,19 +6,18 @@ import {
   getPriceIndex,
   getSpendingByPart,
   getSpendingByYear,
+  type PartSpending,
   type YearValue,
 } from "~/server/budget";
 
-export type HistoryPart = {
-  /** Path and label are null for spending booked directly on the item. */
-  path: string | null;
-  label: string | null;
+export type HistoryPart = PartSpending & {
+  /** The spending, changed by the modifier. */
   points: YearValue[];
 };
 
 export type History = {
   points: YearValue[];
-  /** The same values split into the item's parts, largest part first. */
+  /** The same values split into the item's parts. */
   parts: HistoryPart[];
   /** Years with spending that the modifier has no reference value for. */
   omittedYears: number[];
@@ -89,10 +88,9 @@ export const valuesRouter = createTRPCRouter({
         combine: (value: number, reference: number) => number,
       ) => ({
         ...combineByYear(spending, reference, combine),
-        parts: parts.map(({ path, label, spending }) => ({
-          path,
-          label,
-          points: combineByYear(spending, reference, combine).points,
+        parts: parts.map((part) => ({
+          ...part,
+          points: combineByYear(part.spending, reference, combine).points,
         })),
       });
 
@@ -123,11 +121,7 @@ export const valuesRouter = createTRPCRouter({
 
       return {
         points: spending,
-        parts: parts.map(({ path, label, spending }) => ({
-          path,
-          label,
-          points: spending,
-        })),
+        parts: parts.map((part) => ({ ...part, points: part.spending })),
         omittedYears: [],
         unit: "euro",
         priceYear: null,
