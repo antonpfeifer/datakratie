@@ -10,6 +10,7 @@ import {
   Pie,
   PieChart,
   Sector,
+  type LabelProps,
   type PieSectorShapeProps,
 } from "recharts";
 
@@ -110,6 +111,28 @@ const renderPieSlice = (props: PieSliceProps) => {
       {...props}
       outerRadius={isHighlighted ? outerRadius * 1.06 : outerRadius}
     />
+  );
+};
+
+/** The share in the middle of a slice, in a much darker shade of its color. */
+const renderSliceLabel = ({ viewBox, value, fill }: LabelProps) => {
+  if (!value || !viewBox || !("outerRadius" in viewBox)) return null;
+
+  const { cx, cy, innerRadius, outerRadius, startAngle, endAngle } = viewBox;
+  const radius = (innerRadius + outerRadius) / 2;
+  const angle = (((startAngle + endAngle) / 2) * Math.PI) / 180;
+
+  return (
+    <text
+      x={cx + radius * Math.cos(angle)}
+      y={cy - radius * Math.sin(angle)}
+      textAnchor="middle"
+      dominantBaseline="central"
+      className="pointer-events-none text-[13px] font-semibold"
+      style={{ fill: `oklch(from ${fill} 0.21 c h)` }}
+    >
+      {value}
+    </text>
   );
 };
 
@@ -827,13 +850,7 @@ function BudgetPie({
               />
             );
           })}
-          <LabelList
-            dataKey="shareLabel"
-            className="fill-foreground"
-            stroke="none"
-            fontSize={12}
-            style={{ pointerEvents: "none" }}
-          />
+          <LabelList dataKey="shareLabel" content={renderSliceLabel} />
         </Pie>
       </PieChart>
     </ChartContainer>
