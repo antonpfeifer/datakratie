@@ -6,11 +6,12 @@ import Link from "next/link";
 import { useRouter } from "next/router";
 import {
   Cell,
-  LabelList,
+  DefaultZIndexes,
   Pie,
   PieChart,
   Sector,
-  type LabelProps,
+  ZIndexLayer,
+  usePlotArea,
   type PieSectorShapeProps,
 } from "recharts";
 
@@ -30,8 +31,11 @@ const BUDGET_ITEM_ID = 0;
 const SPECIAL_FUNDS_ITEM_ID = 1;
 const OTHER_PLANS_PATH = "02";
 
-/** Smallest share whose percentage still fits into its slice of the circle. */
-const MIN_LABELED_SHARE = 0.05;
+/** Radius of the circles, relative to the largest one that fits. */
+const PIE_RADIUS = 0.92;
+
+/** How much further a highlighted slice reaches. */
+const HIGHLIGHT_SCALE = 1.06;
 
 /** Smallest slice that is still visible in a tiny circle. */
 const MIN_VISIBLE_SLICE = 0.015;
@@ -109,30 +113,8 @@ const renderPieSlice = (props: PieSliceProps) => {
   return (
     <Sector
       {...props}
-      outerRadius={isHighlighted ? outerRadius * 1.06 : outerRadius}
+      outerRadius={isHighlighted ? outerRadius * HIGHLIGHT_SCALE : outerRadius}
     />
-  );
-};
-
-/** The share in the middle of a slice, in a much darker shade of its color. */
-const renderSliceLabel = ({ viewBox, value, fill }: LabelProps) => {
-  if (!value || !viewBox || !("outerRadius" in viewBox)) return null;
-
-  const { cx, cy, innerRadius, outerRadius, startAngle, endAngle } = viewBox;
-  const radius = (innerRadius + outerRadius) / 2;
-  const angle = (((startAngle + endAngle) / 2) * Math.PI) / 180;
-
-  return (
-    <text
-      x={cx + radius * Math.cos(angle)}
-      y={cy - radius * Math.sin(angle)}
-      textAnchor="middle"
-      dominantBaseline="central"
-      className="pointer-events-none text-[13px] font-semibold"
-      style={{ fill: `oklch(from ${fill} 0.21 c h)` }}
-    >
-      {value}
-    </text>
   );
 };
 
@@ -695,7 +677,7 @@ function BudgetPies({
           }}
         >
           {hasSeveral ? (
-            <div className="text-muted-foreground mb-2 text-center text-xs whitespace-nowrap @xl:text-sm">
+            <div className="text-muted-foreground mb-4 text-center text-xs whitespace-nowrap @xl:text-sm">
               {group.label}
             </div>
           ) : null}
@@ -797,28 +779,20 @@ function BudgetPie({
   highlightedKey: string | null;
   onOpen: (path: string) => void;
 }) {
-  const slices = React.useMemo(() => {
-    const sizes = getSlices(entries);
-
-    return getPieEntries(entries).map((entry) => {
-      const size = sizes.get(entry.key)?.size ?? 0;
-      return {
-        ...entry,
-        shareLabel:
-          size >= MIN_LABELED_SHARE ? `${Math.round(size * 100)} %` : "",
-      };
-    });
-  }, [entries]);
+  const slices = React.useMemo(() => getPieEntries(entries), [entries]);
 
   return (
-    <ChartContainer config={CHART_CONFIG} className="aspect-square w-full">
+    <ChartContainer
+      config={CHART_CONFIG}
+      className="aspect-square w-full [&_.recharts-surface]:overflow-visible"
+    >
       <PieChart margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
         <Pie
           data={slices}
           dataKey="value"
           nameKey="label"
           // Relative to the container, so that circles can be compared.
-          outerRadius="92%"
+          outerRadius={`${PIE_RADIUS * 100}%`}
           startAngle={90}
           endAngle={-270}
           isAnimationActive={false}
@@ -850,11 +824,144 @@ function BudgetPie({
               />
             );
           })}
-          <LabelList dataKey="shareLabel" content={renderSliceLabel} />
         </Pie>
+        <SliceLabels entries={slices} />
       </PieChart>
     </ChartContainer>
   );
+}
+
+/** The share of every slice, in a much darker shade of its color. */
+function SliceLabels({ entries }: { entries: BudgetEntry[] }) {
+  const plotArea = usePlotArea();
+  if (!plotArea) return null;
+
+  const { x, y, width, height } = plotArea;
+  const radius = (Math.min(width, height) / 2) * PIE_RADIUS;
+  const slices = getSlices(entries);
+  const labels = layoutSliceLabels(
+    entries.map((entry) => slices.get(entry.key)!),
+    radius,
+  );
+
+  return (
+    // Above the slices, which the chart draws after its other content.
+    <ZIndexLayer zIndex={DefaultZIndexes.label}>
+      <g
+        className="pointer-events-none font-semibold"
+        textAnchor="middle"
+        transform={`translate(${x + width / 2} ${y + height / 2})`}
+      >
+        {entries.map((entry, index) => {
+          const label = labels[index]!;
+
+          return (
+            <text
+              key={entry.key}
+              x={label.radius * Math.sin(label.angle)}
+              y={-label.radius * Math.cos(label.angle)}
+              dominantBaseline="central"
+              fontSize={label.fontSize}
+              style={{ fill: `oklch(from ${entry.fill} 0.21 c h)` }}
+            >
+              {label.text}
+            </text>
+          );
+        })}
+      </g>
+    </ZIndexLayer>
+  );
+}
+
+type SliceLabel = {
+  text: string;
+  fontSize: number;
+  /** Clockwise from the top, in radians. */
+  angle: number;
+  /** Distance from the center of the circle. */
+  radius: number;
+};
+
+/**
+ * Puts every label into its slice: in the middle if it fits there, else closer
+ * to the edge and smaller. Labels of even smaller slices go around the circle.
+ */
+function layoutSliceLabels(slices: Slice[], radius: number): SliceLabel[] {
+  const labels = slices.map((slice) => {
+    const percent = Math.round(slice.size * 100);
+    const text = percent === 0 ? "< 1 %" : `${percent} %`;
+    const angle = (slice.start + slice.size / 2) * 2 * Math.PI;
+
+    for (const fontSize of [13, 12, 11, 10]) {
+      const { along, across } = getLabelExtent(text, fontSize, angle);
+      const outermost = radius - along / 2 - 4;
+      for (const distance of [radius / 2, radius * 0.65, outermost]) {
+        // The slice is narrowest at the end of the label near the center.
+        const inner = Math.min(distance, outermost) - along / 2;
+        const available =
+          slice.size < 0.5
+            ? 2 * inner * Math.tan(slice.size * Math.PI)
+            : Infinity;
+        if (inner > 0 && available >= across + 1) {
+          return {
+            text,
+            fontSize,
+            angle,
+            radius: Math.min(distance, outermost),
+            isOutside: false,
+          };
+        }
+      }
+    }
+
+    const fontSize = 11;
+    const { along } = getLabelExtent(text, fontSize, angle);
+    return {
+      text,
+      fontSize,
+      angle,
+      // Leaves room for the slice to grow when it is highlighted.
+      radius: radius * HIGHLIGHT_SCALE + along / 2 + 2,
+      isOutside: true,
+    };
+  });
+
+  // Push labels around the circle apart until none of them overlap.
+  const outside = labels.filter((label) => label.isOutside);
+  for (let round = 0; round < 50; round++) {
+    for (let index = 1; index < outside.length; index++) {
+      const a = outside[index - 1]!;
+      const b = outside[index]!;
+      const width =
+        (getLabelExtent(a.text, a.fontSize, a.angle).across +
+          getLabelExtent(b.text, b.fontSize, b.angle).across) /
+          2 +
+        3;
+      const overlap =
+        width / Math.min(a.radius, b.radius) - (b.angle - a.angle);
+      if (overlap > 0) {
+        a.angle -= overlap / 2;
+        b.angle += overlap / 2;
+      }
+    }
+  }
+
+  return labels;
+}
+
+/** Size of a horizontal label along the radius at an angle and across it. */
+function getLabelExtent(text: string, fontSize: number, angle: number) {
+  // Widths of the characters relative to the font size.
+  const digits = text.replace(/\D/g, "").length;
+  const width = fontSize * (digits * 0.62 + (text.startsWith("<") ? 2 : 1.1));
+  const height = fontSize * 0.75;
+  const sin = Math.abs(Math.sin(angle));
+  const cos = Math.abs(Math.cos(angle));
+
+  return {
+    along: width * sin + height * cos,
+    across: width * cos + height * sin,
+  };
 }
 
 function getHref(path: string): string {
