@@ -2,17 +2,17 @@ import { Prisma, type PrismaClient } from "generated/prisma";
 
 import { isSpending } from "~/server/budget";
 
-/** An item with everything below it. */
+/** An item with everything below it, or one of its titles. */
 export type BudgetTreeNode = {
   /** Unique within the tree. */
   id: string;
-  /** Path of the item's page, or null for amounts without a page. */
-  path: string | null;
   label: string;
-  description: string;
   /** Planned spending in thousand euros, including everything below. */
   value: number;
-  children: BudgetTreeNode[];
+  /** Path of the item's page. Titles have none. */
+  path?: string;
+  description?: string;
+  children?: BudgetTreeNode[];
 };
 
 type ItemRow = {
@@ -21,77 +21,85 @@ type ItemRow = {
   path: string | null;
   label: string | null;
   description: string | null;
-  own: unknown;
+};
+
+type TitleRow = {
+  id: number;
+  item: number;
+  description: string | null;
+  value: unknown;
 };
 
 /**
- * The given root items with all items below them and their spending in one
- * year. The amounts are summed from the titles, which are not part of the tree.
+ * The given root items with all items and titles below them and their spending
+ * in one year. Titles without an amount in that year are left out.
  */
 export async function getBudgetTree(
   db: PrismaClient,
   rootIds: number[],
   date: Date,
 ): Promise<BudgetTreeNode[]> {
-  const rows = await db.$queryRaw<ItemRow[]>(Prisma.sql`
+  const itemTree = Prisma.sql`
     WITH RECURSIVE tree AS (
       SELECT i.id FROM items i WHERE i.id IN (${Prisma.join(rootIds)})
       UNION ALL
       SELECT c.id FROM items c JOIN tree t ON c.parent = t.id
-    ),
-    own AS (
-      SELECT ti.item, SUM(v.should) AS value
-      FROM titles ti
+    )`;
+  const [items, titles] = await Promise.all([
+    db.$queryRaw<ItemRow[]>(Prisma.sql`
+      ${itemTree}
+      SELECT i.id, i.parent, i.path, i.label, i.description
+      FROM tree t
+      JOIN items i ON i.id = t.id
+      ORDER BY i.id;`),
+    db.$queryRaw<TitleRow[]>(Prisma.sql`
+      ${itemTree}
+      SELECT ti.id, ti.item, ti.description, v.should AS value
+      FROM tree t
+      JOIN titles ti ON ti.item = t.id
       JOIN "values" v ON v.title = ti.id
-      WHERE v.date = ${date} AND ${isSpending}
-      GROUP BY ti.item
-    )
-    SELECT i.id, i.parent, i.path, i.label, i.description,
-      COALESCE(o.value, 0) AS own
-    FROM tree t
-    JOIN items i ON i.id = t.id
-    LEFT JOIN own o ON o.item = i.id
-    ORDER BY i.id;`);
+      WHERE v.date = ${date} AND ${isSpending} AND v.should <> 0
+      ORDER BY ti.id;`),
+  ]);
 
-  const rowsByParent = new Map<number | null, ItemRow[]>();
-  for (const row of rows) {
-    const siblings = rowsByParent.get(row.parent);
-    if (siblings) siblings.push(row);
-    else rowsByParent.set(row.parent, [row]);
-  }
+  const itemsByParent = groupBy(items, (row) => row.parent);
+  const titlesByItem = groupBy(titles, (row) => row.item);
 
   const build = (row: ItemRow): BudgetTreeNode => {
-    const children = (rowsByParent.get(row.id) ?? []).map(build);
-    const own = Number(row.own);
     const path = row.path ?? String(row.id);
-
-    // Spending can also be booked on the parent itself. Show it as its own
-    // part so that the parts add up to the total.
-    if (children.length > 0 && own !== 0) {
-      children.push({
-        id: `${path}/remainder`,
-        path: null,
-        label: "Nicht weiter aufgeschlüsselt",
-        description: "",
-        value: own,
-        children: [],
-      });
-    }
+    const children = [
+      ...(itemsByParent.get(row.id) ?? []).map(build),
+      ...(titlesByItem.get(row.id) ?? []).map((title) => ({
+        id: `${path}/${title.id}`,
+        label: title.description?.trim() ?? `Titel ${title.id}`,
+        value: Number(title.value),
+      })),
+    ];
 
     return {
       id: path,
       path,
       label: row.label?.trim() ?? `Item ${row.id}`,
-      description: row.description?.trim() ?? "",
-      value:
-        children.length > 0
-          ? children.reduce((sum, child) => sum + child.value, 0)
-          : own,
+      description: row.description?.trim(),
+      value: children.reduce((sum, child) => sum + child.value, 0),
       children,
     };
   };
 
   return rootIds.flatMap((id) =>
-    rows.filter((row) => row.id === id).map(build),
+    items.filter((row) => row.id === id).map(build),
   );
+}
+
+function groupBy<Row, Key>(
+  rows: Row[],
+  getKey: (row: Row) => Key,
+): Map<Key, Row[]> {
+  const groups = new Map<Key, Row[]>();
+  for (const row of rows) {
+    const group = groups.get(getKey(row));
+    if (group) group.push(row);
+    else groups.set(getKey(row), [row]);
+  }
+  return groups;
 }

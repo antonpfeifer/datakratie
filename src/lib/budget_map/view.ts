@@ -19,6 +19,10 @@ const OPENING_END = 0.62;
 const OPENED_SHARE = 0.94;
 /** Tiles without parts stay smaller, so that their surroundings are visible. */
 const LEAF_SHARE = 0.66;
+/** Narrow tiles get at least this many pixels, so that their names fit. */
+const LEAF_MIN_SIDE = 180;
+/** Limits the above, as some tiles are little more than a line. */
+const LEAF_MAX_ENLARGEMENT = 12;
 
 export function toScreen(rect: Rect, view: View): Rect {
   return {
@@ -81,6 +85,15 @@ export function getTileView(tile: Tile, viewport: Viewport): View {
     tile.children.length > 0 ? OPENED_SHARE : LEAF_SHARE,
   );
   const { parent } = tile;
+  if (tile.children.length === 0) {
+    const side = Math.min(LEAF_MIN_SIDE, viewport.safe.w * LEAF_SHARE);
+    const k = Math.min(
+      view.k * LEAF_MAX_ENLARGEMENT,
+      Math.max(view.k, side / Math.min(tile.w, tile.h)),
+    );
+    // At this size, the item around it is always open.
+    if (k > view.k) return zoomAround(view, k, getCenter(viewport));
+  }
   if (!parent || getOpenness(parent, view.k, viewport) === 1) return view;
 
   // A large part of an item can be reached before the item has opened.

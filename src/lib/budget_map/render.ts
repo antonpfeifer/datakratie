@@ -8,6 +8,8 @@ const MUTED_INK = "rgb(15 23 42 / 0.72)";
 const COAST = "#ffffff";
 const SHALLOW_WATER = "rgb(255 255 255 / 0.45)";
 
+/** Smaller tiles have no room for a name. */
+const MIN_LABELED_SIDE = 24;
 const MIN_FONT_SIZE = 11;
 const MAX_FONT_SIZE = 30;
 const LINE_HEIGHT = 1.2;
@@ -92,12 +94,11 @@ export class MapRenderer {
     // The borders are faint at first and show that there is more inside.
     context.globalAlpha =
       opacity * (HINT_OPACITY + (1 - HINT_OPACITY) * openness);
-    context.strokeStyle = COAST;
-    context.lineWidth = tile.depth === 0 ? 2.5 : 1 + openness * 0.5;
-    for (const part of parts) {
-      const { x, y, w, h } = clip(toScreen(part, view), viewport);
-      context.strokeRect(x, y, w, h);
-    }
+    this.drawBorders(
+      parts.map((part) => toScreen(part, view)),
+      tile.depth === 0 ? 2.5 : 1 + openness * 0.5,
+      viewport,
+    );
 
     // The name leaves before the names of the parts arrive.
     if (openness < 0.5) {
@@ -110,6 +111,8 @@ export class MapRenderer {
     const header =
       tile.depth > 0 ? this.placeHeader(tile, rect, viewport, headers) : null;
     for (const part of parts) {
+      const { w, h } = toScreen(part, view);
+      if (Math.min(w, h) < MIN_LABELED_SIDE) continue;
       this.drawContent(
         part,
         view,
@@ -122,6 +125,24 @@ export class MapRenderer {
     if (header) {
       context.globalAlpha = partTextOpacity;
       this.drawHeader(tile, header);
+    }
+  }
+
+  /** Draws all borders at once, so that shared ones do not add up. */
+  private drawBorders(rects: Rect[], width: number, viewport: Viewport) {
+    const { context } = this;
+    const isSmall = (rect: Rect) => Math.min(rect.w, rect.h) < 8;
+    context.strokeStyle = COAST;
+    for (const small of [true, false]) {
+      context.beginPath();
+      for (const rect of rects) {
+        // Borders would hide the tiniest tiles.
+        if (isSmall(rect) !== small || Math.min(rect.w, rect.h) < 2) continue;
+        const { x, y, w, h } = clip(rect, viewport);
+        context.rect(x, y, w, h);
+      }
+      context.lineWidth = small ? 0.5 : width;
+      context.stroke();
     }
   }
 
@@ -186,6 +207,14 @@ export class MapRenderer {
     const position = this.placeInTile(block, rect, padding, viewport, headers);
     if (!position) return;
 
+    if (tile.children.length > 0) {
+      // Keeps the borders of the parts out of the text.
+      const opacity = context.globalAlpha;
+      context.globalAlpha = opacity * 0.85;
+      this.fillRect(grow({ ...position, ...block }, 4), tile.fill, viewport);
+      context.globalAlpha = opacity;
+    }
+
     const { x } = position;
     let y = position.y + text.size * 0.95;
     context.fillStyle = INK;
@@ -236,11 +265,32 @@ export class MapRenderer {
           };
         }
       }
-      if (size === MIN_FONT_SIZE) return null;
+      if (size === MIN_FONT_SIZE) {
+        return amountWidth <= width
+          ? this.cutText(label, size, width, height, amountWidth)
+          : null;
+      }
     }
   }
 
-  /** What an item contains, as the last detail of tiles without parts. */
+  /** The start of a name that is too long, if that is more than one line. */
+  private cutText(
+    label: string,
+    size: number,
+    width: number,
+    height: number,
+    amountWidth: number,
+  ): TextBlock | null {
+    const count = Math.floor(height / (size * LINE_HEIGHT)) - 1;
+    const wrapped = this.wrap(label, LABEL_WEIGHT, size, width);
+    if (!wrapped || count < 2) return null;
+    const lines = wrapped.lines.slice(0, count);
+    const last = this.shorten(`${lines.pop()} …`, LABEL_WEIGHT, size, width);
+    if (last) lines.push(last);
+    return { size, lines, width: Math.max(wrapped.width, amountWidth) };
+  }
+
+  /** What an item contains. */
   private fitDescription(
     tile: Tile,
     labelSize: number,
@@ -248,9 +298,7 @@ export class MapRenderer {
     height: number,
   ): TextBlock | null {
     const isRepetition = tile.description === tile.label;
-    if (tile.children.length > 0 || !tile.description || isRepetition) {
-      return null;
-    }
+    if (!tile.description || isRepetition) return null;
     const size = Math.min(16, labelSize * 0.62);
     if (size < 12) return null;
     const wrapped = this.wrap(
@@ -280,11 +328,15 @@ export class MapRenderer {
     if (coversScreen) return null;
 
     const size = 13;
-    const amount = CurrencyUtils.formatBudgetValue(tile.value);
-    const amountWidth = this.measure(amount, 400) * size;
     const visibleWidth =
       Math.min(rect.x + rect.w, safe.x + safe.w) - Math.max(rect.x, safe.x);
-    const available = visibleWidth - 12 - 28 - amountWidth;
+    const labelWidth = this.measure(tile.label, LABEL_WEIGHT) * size;
+    let amount = formatAmount(tile);
+    if (labelWidth + this.measure(amount, 400) * size + 40 > visibleWidth) {
+      amount = CurrencyUtils.formatBudgetValue(tile.value);
+    }
+    const amountWidth = this.measure(amount, 400) * size;
+    const available = visibleWidth - 40 - amountWidth;
     const label = this.shorten(tile.label, LABEL_WEIGHT, size, available);
     if (!label) return null;
 
@@ -302,9 +354,7 @@ export class MapRenderer {
   ) {
     const { context } = this;
     context.fillStyle = tile.deepFill;
-    context.beginPath();
-    context.roundRect(rect.x, rect.y, rect.w, rect.h, 4);
-    context.fill();
+    context.fillRect(rect.x, rect.y, rect.w, rect.h);
     context.fillStyle = "#ffffff";
     this.setFont(LABEL_WEIGHT, 13);
     context.fillText(label, rect.x + 10, rect.y + 16.5);
@@ -403,6 +453,14 @@ export class MapRenderer {
   private setFont(weight: number, size: number) {
     this.context.font = `${weight} ${size}px ${this.fontFamily}`;
   }
+}
+
+/** The amount of a tile and what has been deducted from its parts. */
+export function formatAmount(tile: Tile): string {
+  const amount = CurrencyUtils.formatBudgetValue(tile.value);
+  return tile.deductions < 0
+    ? `${amount} nach Abzug von ${CurrencyUtils.formatBudgetValue(-tile.deductions)}`
+    : amount;
 }
 
 function clamp(value: number, min: number, max: number): number {

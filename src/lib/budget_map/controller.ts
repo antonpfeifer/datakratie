@@ -1,6 +1,11 @@
 import type { BudgetTreeNode } from "~/server/budget_tree";
 
-import { createLayout, findTile, type Tile, type WorldLayout } from "./layout";
+import {
+  createLayout,
+  findClosestTile,
+  type Tile,
+  type WorldLayout,
+} from "./layout";
 import { MapRenderer } from "./render";
 import {
   constrain,
@@ -44,6 +49,8 @@ const MARGIN_SMALL = { top: 104, bottom: 88, side: 12 };
 
 /** Pixels a pointer may move during a click. */
 const CLICK_TOLERANCE = 6;
+/** Milliseconds without a wheel event after which a new gesture starts. */
+const WHEEL_PAUSE = 200;
 /** Milliseconds in which a second click counts as an accident. */
 const DOUBLE_CLICK_TIME = 350;
 
@@ -66,6 +73,11 @@ export class MapController {
   private velocity: Point = { x: 0, y: 0 };
   private lastMoveTime = 0;
   private lastClickTime = -Infinity;
+
+  private lastWheelTime = -Infinity;
+  private isMouseWheel = false;
+  /** Scale of the last event of a Safari touchpad gesture. */
+  private gestureScale = 1;
 
   private mouse: Point | null = null;
   private hovered: Tile | null = null;
@@ -97,7 +109,14 @@ export class MapController {
     canvas.addEventListener("pointercancel", this.onPointerUp, { signal });
     canvas.addEventListener("pointerleave", this.onPointerLeave, { signal });
     canvas.addEventListener("keydown", this.onKeyDown, { signal });
-    canvas.addEventListener("wheel", this.onWheel, { signal, passive: false });
+
+    // Listen around the canvas, so that gestures also work above the controls
+    // and never zoom the page.
+    const container = canvas.parentElement ?? canvas;
+    const options = { signal, passive: false };
+    container.addEventListener("wheel", this.onWheel, options);
+    container.addEventListener("gesturestart", this.onGesture, options);
+    container.addEventListener("gesturechange", this.onGesture, options);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(canvas);
@@ -167,7 +186,9 @@ export class MapController {
         this.roots,
         Math.min(2.4, Math.max(0.5, aspect)),
       );
-      const target = targetId ? findTile(this.layout.islands, targetId) : null;
+      const target = targetId
+        ? findClosestTile(this.layout.islands, targetId)
+        : null;
       this.hovered = null;
       this.focus = undefined;
       this.arrivedAt = target;
@@ -205,17 +226,22 @@ export class MapController {
       to,
       target,
       start: performance.now(),
-      duration: Math.min(1100, Math.max(350, length * 420)),
+      duration: Math.min(1600, Math.max(350, length * 400)),
     };
     this.requestFrame();
   }
 
   private zoomBy(factor: number, anchor: Point) {
     const current = this.motion?.type === "zoom" ? this.motion.k : this.view.k;
-    const [min, max] = this.zoomRange;
-    const k = Math.min(max, Math.max(min, current * factor));
+    const k = this.getK((current / this.view.k) * factor);
     this.motion = { type: "zoom", k, anchor };
     this.requestFrame();
+  }
+
+  /** The scale after zooming by a factor, within the limits. */
+  private getK(factor: number): number {
+    const [min, max] = this.zoomRange;
+    return Math.min(max, Math.max(min, this.view.k * factor));
   }
 
   private panBy(x: number, y: number) {
@@ -365,7 +391,7 @@ export class MapController {
       const spread =
         Math.hypot(point.x - other.x, point.y - other.y) /
         Math.max(1, Math.hypot(previous.x - other.x, previous.y - other.y));
-      const view = zoomAround(this.view, this.view.k * spread, from);
+      const view = zoomAround(this.view, this.getK(spread), from);
       this.setView({
         ...view,
         x: view.x + to.x - from.x,
@@ -421,14 +447,47 @@ export class MapController {
     this.requestFrame();
   };
 
+  /** Two fingers on a touchpad move the map, pinching or a mouse wheel zooms. */
   private onWheel = (event: WheelEvent) => {
     event.preventDefault();
+    if (event.timeStamp - this.lastWheelTime > WHEEL_PAUSE) {
+      this.isMouseWheel = isMouseWheel(event);
+    }
+    this.lastWheelTime = event.timeStamp;
+
     const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 30 : 1;
-    // Browsers report pinching on a touchpad as a wheel with the control key.
-    const speed = event.ctrlKey ? 0.01 : 0.002;
-    const delta = Math.max(-240, Math.min(240, event.deltaY * unit));
-    this.zoomBy(Math.exp(-delta * speed), this.getPoint(event));
+    const point = this.getPoint(event);
+    if (this.isMouseWheel) {
+      const delta = Math.max(-240, Math.min(240, event.deltaY * unit));
+      this.zoomBy(Math.exp(-delta * 0.002), point);
+    } else if (event.ctrlKey || event.metaKey) {
+      // Browsers report pinching as a wheel with the control key.
+      this.pinchBy(Math.exp(-event.deltaY * unit * 0.01), point);
+    } else {
+      this.motion = null;
+      this.panBy(-event.deltaX * unit, -event.deltaY * unit);
+    }
   };
+
+  /** Safari has its own events for pinching on a touchpad. */
+  private onGesture = (event: Event) => {
+    event.preventDefault();
+    // On touch screens, the pointer events already do this.
+    if (this.pointers.size > 0) return;
+    const { scale } = event as MouseEvent & { scale: number };
+    if (event.type === "gesturechange") {
+      this.pinchBy(
+        scale / this.gestureScale,
+        this.getPoint(event as MouseEvent),
+      );
+    }
+    this.gestureScale = scale;
+  };
+
+  private pinchBy(factor: number, anchor: Point) {
+    this.motion = null;
+    this.setView(zoomAround(this.view, this.getK(factor), anchor));
+  }
 
   private onKeyDown = (event: KeyboardEvent) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -449,4 +508,20 @@ export class MapController {
     this.motion = this.motion?.type === "zoom" ? this.motion : null;
     action();
   };
+}
+
+/**
+ * Tells a mouse wheel from a touchpad. Browsers do not say which one it is, but
+ * a wheel turns in steps of 120, while fingers move by any amount.
+ */
+function isMouseWheel(event: WheelEvent): boolean {
+  if (event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL) return true;
+  const { wheelDeltaY } = event as WheelEvent & { wheelDeltaY?: number };
+  return (
+    event.deltaX === 0 &&
+    Boolean(wheelDeltaY) &&
+    wheelDeltaY! % 120 === 0 &&
+    // Chrome on macOS reports touchpads with three times the distance.
+    Math.abs(wheelDeltaY!) !== 3 * Math.abs(event.deltaY)
+  );
 }

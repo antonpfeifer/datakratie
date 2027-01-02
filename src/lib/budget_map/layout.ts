@@ -4,13 +4,19 @@ export type Rect = { x: number; y: number; w: number; h: number };
 
 type Color = { l: number; c: number; h: number };
 
-/** A budget item with its place on the map, in world units. */
+/** An item or a title with its place on the map, in world units. */
 export type Tile = Rect & {
   id: string;
+  /** Path of the item's page, or null for titles. */
   path: string | null;
   label: string;
   description: string;
   value: number;
+  /**
+   * Sum of the negative amounts inside, mostly savings that are not yet
+   * assigned to a title. They have no tile but make the other parts smaller.
+   */
+  deductions: number;
   /** 0 for the islands (whole budgets), 1 for their items and so on. */
   depth: number;
   parent: Tile | null;
@@ -46,8 +52,9 @@ const SHADES = [0, 0.055, -0.045, 0.09];
 const css = ({ l, c, h }: Color) => `oklch(${l} ${c} ${h})`;
 
 /**
- * Places every item on the map. One euro covers the same area everywhere, and
- * the parts of an item fill the item exactly.
+ * Places every item and title on the map. One euro covers the same area
+ * everywhere, and the parts of an item fill the item exactly. The exception are
+ * items with deductions, whose parts share the smaller area that is left.
  *
  * @param aspect Width by height the world should roughly have.
  */
@@ -95,10 +102,11 @@ function createTile(
   return {
     ...rect,
     id: node.id,
-    path: node.path,
+    path: node.path ?? null,
     label: node.label,
-    description: node.description,
+    description: node.description ?? "",
     value: node.value,
+    deductions: 0,
     depth: parent ? parent.depth + 1 : 0,
     parent,
     children: [],
@@ -110,7 +118,12 @@ function createTile(
 
 function addChildren(tile: Tile, node: BudgetTreeNode) {
   // An area cannot show an amount of zero or less.
-  const parts = node.children
+  const children = node.children ?? [];
+  tile.deductions = children.reduce(
+    (sum, child) => sum + Math.min(0, child.value),
+    0,
+  );
+  const parts = children
     .filter((child) => child.value > 0)
     .sort((a, b) => b.value - a.value);
   const rects = squarify(
@@ -236,6 +249,18 @@ export function findTile(tiles: Tile[], id: string): Tile | null {
     if (match) return match;
   }
   return null;
+}
+
+/**
+ * The tile with this id, or the closest one around it: not every title and item
+ * has an amount in every year.
+ */
+export function findClosestTile(tiles: Tile[], id: string): Tile | null {
+  const tile = findTile(tiles, id);
+  if (tile) return tile;
+  // Ids look like 00.14.05/140555408, with the title at the end.
+  const end = Math.max(id.lastIndexOf("/"), id.lastIndexOf("."));
+  return end > 0 ? findClosestTile(tiles, id.slice(0, end)) : null;
 }
 
 export function getLeaves(tiles: Tile[]): Tile[] {

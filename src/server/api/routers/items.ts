@@ -148,7 +148,7 @@ export const itemsRouter = createTRPCRouter({
       }));
     }),
 
-  /** The given items with everything below them and the spending in one year. */
+  /** The given items with all items and titles below them in one year. */
   tree: publicProcedure
     .input(
       z.object({

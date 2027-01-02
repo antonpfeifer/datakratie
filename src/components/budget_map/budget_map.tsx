@@ -13,28 +13,38 @@ import {
 import { Button } from "~/components/ui/button";
 import { MapController } from "~/lib/budget_map/controller";
 import { getAncestry, type Tile } from "~/lib/budget_map/layout";
+import { formatAmount } from "~/lib/budget_map/render";
 import CurrencyUtils from "~/lib/currency_utils";
+import { YearSelect } from "~/pages/budget/components/dropdown_year";
 import type { BudgetTreeNode } from "~/server/budget_tree";
 
-const PANEL = "rounded-lg bg-white/95 shadow-sm ring-1 ring-slate-900/10";
+const PANEL = "bg-white/95 shadow-sm ring-1 ring-slate-900/10";
 
 /** Largest side of the scale's square in pixels. */
 const SCALE_SIZE = 40;
 
 /**
- * The budget as a map: every item is a tile with an area in proportion to its
+ * The budget as a map: every item and title is a tile with an area in proportion to its
  * amount, and shows its parts when it gets close.
  */
 export function BudgetMap({
   roots,
   year,
+  years,
+  isUpdating,
   startId,
+  onYearChange,
   onFocusChange,
 }: {
   roots: BudgetTreeNode[];
   year: number;
+  /** All years to choose from. */
+  years: number[];
+  /** Whether the map still shows the previous year. */
+  isUpdating: boolean;
   /** Id of the item to show first, instead of the whole map. */
   startId: string | null;
+  onYearChange: (year: number) => void;
   onFocusChange: (id: string | null) => void;
 }) {
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
@@ -91,7 +101,7 @@ export function BudgetMap({
         tabIndex={0}
         role="application"
         aria-label={`Karte der geplanten Ausgaben ${year}. Pfeiltasten verschieben die Karte, Plus und Minus ändern den Maßstab, 0 zeigt alles.`}
-        className="absolute inset-0 h-full w-full cursor-grab touch-none outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-inset"
+        className={`absolute inset-0 h-full w-full cursor-grab touch-none outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-inset ${isUpdating ? "opacity-50" : ""}`}
       />
 
       <LocationBar
@@ -99,6 +109,10 @@ export function BudgetMap({
         onShowAll={() => controllerRef.current?.showAll()}
         onShowTile={(tile) => controllerRef.current?.showTile(tile)}
       />
+
+      <div className="absolute top-3 right-3 sm:top-4 sm:right-6">
+        <YearSelect years={years} year={year} onSelect={onYearChange} />
+      </div>
 
       <div
         className={`absolute bottom-4 left-3 flex h-13 items-center gap-3 px-3 text-xs sm:left-6 ${PANEL}`}
@@ -178,7 +192,7 @@ function LocationBar({
 
   return (
     <div
-      className={`absolute top-3 left-3 flex max-w-[calc(100%-1.5rem)] items-center gap-4 px-3 py-2 sm:top-4 sm:left-6 ${PANEL}`}
+      className={`absolute top-3 left-3 flex max-w-[calc(100%-8rem)] items-center gap-4 px-3 py-2 sm:top-4 sm:left-6 sm:max-w-[calc(100%-10rem)] ${PANEL}`}
     >
       <Breadcrumb className="min-w-0">
         <BreadcrumbList className="flex-nowrap">
@@ -254,7 +268,7 @@ function TooltipContent({ tile }: { tile: Tile }) {
     <>
       <div className="font-semibold text-balance">{tile.label}</div>
       <div className="tabular-nums">
-        {CurrencyUtils.formatBudgetValue(tile.value)}
+        {formatAmount(tile)}
         {parent ? (
           <span className="text-slate-600">
             {" · "}
