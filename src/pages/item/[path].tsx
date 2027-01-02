@@ -6,6 +6,7 @@ import { BudgetPieChart } from "~/pages/budget/components/budget_piechart";
 import { GlobalSearch } from "~/components/global_search";
 
 import { Menubar } from "~/components/ui/menubar";
+import { useState } from "~/hooks/useState";
 import ItemUtils from "~/lib/item_utils";
 
 export default function ItemPage() {
@@ -20,6 +21,13 @@ export default function ItemPage() {
   const itemQuery = api.items.byId.useQuery(
     { id: itemId ?? 0 },
     { enabled: itemId !== undefined },
+  );
+
+  // Forget the highlighted part when the item changes.
+  const setHighlightedPart = useState((state) => state.setHighlightedPart);
+  React.useEffect(
+    () => () => setHighlightedPart(null),
+    [itemId, setHighlightedPart],
   );
 
   // Keep this below all hooks: the path is undefined on the first render.
@@ -41,7 +49,7 @@ export default function ItemPage() {
         {itemId !== undefined ? (
           <>
             <BudgetPieChart path={itemPath} />
-            <HistoryChartCard item={item} />
+            <HistoryChartCard item={item} canShowParts />
           </>
         ) : (
           <div className="text-center text-slate-500">Lade...</div>

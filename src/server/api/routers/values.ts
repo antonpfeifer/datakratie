@@ -4,12 +4,21 @@ import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
 import {
   combineByYear,
   getPriceIndex,
+  getSpendingByPart,
   getSpendingByYear,
+  type PartSpending,
   type YearValue,
 } from "~/server/budget";
 
+export type HistoryPart = PartSpending & {
+  /** The spending, changed by the modifier. */
+  points: YearValue[];
+};
+
 export type History = {
   points: YearValue[];
+  /** The same values split into the item's parts. */
+  parts: HistoryPart[];
   /** Years with spending that the modifier has no reference value for. */
   omittedYears: number[];
   unit: "euro" | "percent";
@@ -68,15 +77,29 @@ export const valuesRouter = createTRPCRouter({
       }),
     )
     .query(async ({ ctx, input }): Promise<History> => {
-      const spending = await getSpendingByYear(ctx.db, input.item);
+      const [spending, parts] = await Promise.all([
+        getSpendingByYear(ctx.db, input.item),
+        getSpendingByPart(ctx.db, input.item),
+      ]);
+
+      /** Applies the same change to the item and to each of its parts. */
+      const combineAll = (
+        reference: YearValue[],
+        combine: (value: number, reference: number) => number,
+      ) => ({
+        ...combineByYear(spending, reference, combine),
+        parts: parts.map((part) => ({
+          ...part,
+          points: combineByYear(part.spending, reference, combine).points,
+        })),
+      });
 
       if (input.modifier?.type === "inflation") {
         const priceIndex = await getPriceIndex(ctx.db);
         const latest = priceIndex.at(-1);
 
         return {
-          ...combineByYear(
-            spending,
+          ...combineAll(
             priceIndex,
             (value, index) => (value * (latest?.value ?? 0)) / index,
           ),
@@ -87,8 +110,7 @@ export const valuesRouter = createTRPCRouter({
 
       if (input.modifier?.type === "relative") {
         return {
-          ...combineByYear(
-            spending,
+          ...combineAll(
             await getSpendingByYear(ctx.db, input.modifier.item),
             (value, reference) => (value / reference) * 100,
           ),
@@ -99,6 +121,7 @@ export const valuesRouter = createTRPCRouter({
 
       return {
         points: spending,
+        parts: parts.map((part) => ({ ...part, points: part.spending })),
         omittedYears: [],
         unit: "euro",
         priceYear: null,

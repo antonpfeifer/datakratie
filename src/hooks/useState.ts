@@ -4,11 +4,17 @@ export type ChartModifier =
   | { type: "inflation" }
   | { type: "relative"; item: { id: number; label: string } }
 
-export const useState = create<ItemController & ModifierController & YearController>((set) => ({
+export const useState = create<
+  ItemController & ModifierController & PartsController & YearController
+>((set) => ({
   item: null,
   modifier: null,
   setModifier: (modifier) => set({ modifier }),
   setItem: (item) => set({ item }),
+  showsParts: true,
+  setShowsParts: (showsParts) => set({ showsParts }),
+  highlightedPart: null,
+  setHighlightedPart: (highlightedPart) => set({ highlightedPart }),
   year: null,
   setYear: (year) => set({ year }),
 }))
@@ -23,6 +29,16 @@ export type TitlesState = {titles: Title[]};
 export type ModifierController = {
   modifier: ChartModifier | null
   setModifier: (modifier: ChartModifier | null) => void
+}
+
+/** How the parts of the current item are shown. */
+export type PartsController = {
+  /** Whether the history chart is split into the parts. */
+  showsParts: boolean
+  setShowsParts: (showsParts: boolean) => void
+  /** Key of the part that is pointed at in the circle, the list or the chart. */
+  highlightedPart: string | null
+  setHighlightedPart: (key: string | null) => void
 }
 
 export type YearController = {

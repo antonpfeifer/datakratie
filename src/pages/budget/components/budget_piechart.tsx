@@ -16,10 +16,12 @@ import {
 } from "recharts";
 
 import { ChartContainer, type ChartConfig } from "../../../components/ui/chart";
+import { useBudgetDate } from "~/hooks/useBudgetDate";
 import { useState } from "~/hooks/useState";
 import { api } from "~/utils/api";
 import type { ItemWithValue } from "~/server/api/routers/items";
 
+import { getItemHref, getPartColor, REMAINDER } from "~/lib/budget_parts";
 import CurrencyUtils from "~/lib/currency_utils";
 import ItemUtils from "~/lib/item_utils";
 import { YearSelect } from "./dropdown_year";
@@ -39,9 +41,6 @@ const HIGHLIGHT_SCALE = 1.06;
 
 /** Smallest slice that is still visible in a tiny circle. */
 const MIN_VISIBLE_SLICE = 0.015;
-
-/** Color of the amount that is booked directly on the parent item. */
-const REMAINDER_COLOR = "#94a3b8";
 
 type BudgetEntry = {
   key: string;
@@ -82,25 +81,6 @@ const WHOLE_CIRCLE: Slice = { start: 0, size: 1 };
 const EMPTY_ITEM_VALUES: ItemWithValue[] = [];
 
 const CHART_CONFIG = {} satisfies ChartConfig;
-
-const pieColors = [
-  "#cf4f5d",
-  "#e07f4a",
-  "#e5ad47",
-  "#a5b552",
-  "#5fa873",
-  "#3f9f95",
-  "#45a0c0",
-  "#4f82c2",
-  "#6570bd",
-  "#8669b8",
-  "#aa66b0",
-  "#c8648f",
-  "#a97c6d",
-  "#c29163",
-  "#7f936c",
-  "#6d8ea8",
-];
 
 type PieSliceProps = PieSectorShapeProps & {
   highlightedKey: string | null;
@@ -171,7 +151,7 @@ function buildEntries(
       path: entry.path,
       label: entry.label.trim(),
       value: entry.value,
-      fill: pieColors[(firstColor + index) % pieColors.length]!,
+      fill: getPartColor(firstColor + index),
     }));
 
   if (children.length === 0 || total === undefined) {
@@ -188,10 +168,10 @@ function buildEntries(
     : [
         ...children,
         {
-          key: `remainder-${itemId}`,
-          label: "Nicht weiter aufgeschlüsselt",
+          key: REMAINDER.getKey(itemId),
+          label: REMAINDER.label,
           value: remainder,
-          fill: REMAINDER_COLOR,
+          fill: REMAINDER.color,
         },
       ];
 }
@@ -253,14 +233,8 @@ function ItemBudget({ path }: { path: string }) {
   // The levels from the top down to the item itself.
   const levelsQuery = api.items.parents.useQuery({ path });
 
-  // Start with the newest year with data, not today's: the budget for the
-  // current year may not have been imported yet.
-  const datesQuery = api.years.all.useQuery();
-  const dates = datesQuery.data ?? [];
-  const selectedYear = useState((state) => state.year);
+  const { dates, budgetDate } = useBudgetDate();
   const setYear = useState((state) => state.setYear);
-  const budgetDate =
-    dates.find((date) => date.getUTCFullYear() === selectedYear) ?? dates[0];
 
   const { entries, total, isUpdating } = useBudgetEntries(itemId, budgetDate);
 
@@ -421,9 +395,8 @@ function BudgetGroups({
   budget: Budget;
   stepsAbove: Step[];
 }) {
-  const [highlightedKey, setHighlightedKey] = React.useState<string | null>(
-    null,
-  );
+  const highlightedKey = useState((state) => state.highlightedPart);
+  const setHighlightedKey = useState((state) => state.setHighlightedPart);
 
   return (
     <div className="@container">
@@ -453,7 +426,7 @@ function BudgetGroups({
                         parent={group}
                         fill={entry.fill}
                         slice={slices.get(entry.key)}
-                        href={entry.path ? getHref(entry.path) : undefined}
+                        href={entry.path ? getItemHref(entry.path) : undefined}
                         isHighlighted={entry.key === highlightedKey}
                         onHighlight={setHighlightedKey}
                       />
@@ -464,7 +437,7 @@ function BudgetGroups({
                         label={group.notIncluded.label}
                         note="Nicht in der Summe enthalten"
                         value={group.notIncluded.value}
-                        href={getHref(group.notIncluded.path)}
+                        href={getItemHref(group.notIncluded.path)}
                         isHighlighted={
                           group.notIncluded.path === highlightedKey
                         }
@@ -500,7 +473,7 @@ function Staircase({
       <div className="text-muted-foreground flex items-baseline gap-3 pr-2">
         <div className="min-w-0 flex-1">
           <Link
-            href={getHref(step.path)}
+            href={getItemHref(step.path)}
             lang="de"
             className="hover:text-foreground inline-block py-1 font-serif text-base leading-snug break-words hyphens-auto transition-colors @xl:text-lg"
           >
@@ -685,7 +658,7 @@ function BudgetPies({
             entries={group.entries}
             highlightedKey={highlightedSlice}
             onHighlight={onHighlight}
-            onOpen={(path) => void router.push(getHref(path))}
+            onOpen={(path) => void router.push(getItemHref(path))}
           />
         </div>
       ))}
@@ -962,10 +935,6 @@ function getLabelExtent(text: string, fontSize: number, angle: number) {
     along: width * sin + height * cos,
     across: width * cos + height * sin,
   };
-}
-
-function getHref(path: string): string {
-  return `/item/${path}`;
 }
 
 function formatShare(value: number, total: number): string {
