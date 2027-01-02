@@ -23,15 +23,11 @@ export function YearSelect({
     >
       <SelectTrigger
         aria-label="Jahr"
-        className="bg-card border-foreground/30 hover:bg-muted cursor-pointer rounded-full pr-2.5 pl-3.5 text-sm tabular-nums"
+        className="bg-card border-foreground/30 hover:bg-muted cursor-pointer pr-2.5 pl-3.5 text-sm tabular-nums"
       >
         <SelectValue />
       </SelectTrigger>
-      <SelectContent
-        position="popper"
-        align="end"
-        className="min-w-28 rounded-lg"
-      >
+      <SelectContent position="popper" align="end" className="min-w-28">
         {years.map((option) => (
           <SelectItem
             key={option}
